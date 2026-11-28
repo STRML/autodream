@@ -330,7 +330,7 @@ case "$url" in
     if [ -n "${MOCK_CHUNK_BODY:-}" ]; then cat "$MOCK_CHUNK_BODY" > "$out"
     else printf 'a:1,queryId:"WALKEDQID",operationName:"Bookmarks",b:2' > "$out"; fi
     printf '200' ;;
-  https://abs.twimg.com/*) [ -z "${MOCK_CHUNK_NETFAIL:-}" ] || exit 7; printf 'not found' > "$out"; printf '404' ;;
+  https://abs.twimg.com/*) [ -z "${MOCK_CHUNK_NETFAIL:-}" ] || exit 7; printf 'not found' > "$out"; printf '%s' "${MOCK_CHUNK_CODE:-404}" ;;
   *) printf 'not found' > "$out"; printf '404' ;;
 esac
 exit 0
@@ -400,6 +400,8 @@ test_extraction_ignores_key_order_and_quoting(){
   assert_eq "$(walk_extracts 'e.exports={queryId:"-a_B9z",operationName:"Bookmarks"}')" "-a_B9z" "an id with - and _"
   assert_eq "$(walk_extracts 'e.exports={queryId:"NOPE",operationName:"BookmarksSearch"},x={queryId:"YES",operationName:"Bookmarks"}')" "YES" "a longer operation name is not Bookmarks"
   assert_eq "$(walk_extracts 'e.exports={queryId:"OTHER",operationName:"Likes"},x={operationName:"Bookmarks",metadata:{a:1}}')" "" "an id from a neighbouring object is never taken"
+  assert_eq "$(walk_extracts 'e.exports={queryId:"NEST",metadata:{a:{b:1},c:[]},operationName:"Bookmarks"}')" "NEST" "a nested object between the two keys"
+  assert_eq "$(walk_extracts 'e.exports={metadata:{a:1},queryId:"INNER",x:{operationName:"Bookmarks"}}')" "" "an operationName in a nested object does not claim its parent's id"
 }
 
 test_a_layout_change_is_not_a_network_failure(){
@@ -426,6 +428,15 @@ test_a_layout_change_is_not_a_network_failure(){
   MOCK_HTML="$root/empty.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_URL="https://unused.invalid/" \
     run_bm "$root" collect "$root/findings3"
   assert_eq "$(cat "$root/findings3/x-bookmarks-queryid.txt")" "failed" "a page that did not load is a network failure"
+
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_CODE=503 MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings4"
+  assert_eq "$(cat "$root/findings4/x-bookmarks-queryid.txt")" "failed" "a CDN answering 503 is a network failure, not a layout change"
+
+  printf '<html>Something went wrong</html>\n' > "$root/error.html"
+  MOCK_HTML="$root/error.html" MOCK_LOG="$root/requests.log" MOCK_PAGE_W=503 MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings5"
+  assert_eq "$(cat "$root/findings5/x-bookmarks-queryid.txt")" "failed" "an error page from x.com is a network failure, not a layout change"
   rm -rf "$root"
 }
 
@@ -440,6 +451,24 @@ test_a_login_redirect_reads_as_expired_cookies(){
     run_bm "$root" collect "$root/findings"
   assert_grep "$root/findings/x-bookmarks.md" "expired or invalid" "the redirect is read as expired cookies, in the wording cookie-cadence counts"
   assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "failed" "and the walk is recorded as failed, not as a layout change"
+  rm -rf "$root"
+}
+
+test_the_walk_is_bounded_when_the_cdn_stalls(){
+  echo "# the walk stops at the third bundle that does not answer, and never makes more than 40 requests"
+  local root; root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  live_chunk_map_page > "$root/page.html"
+  : > "$root/requests.log"
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_NETFAIL=1 MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings"
+  assert_eq "$(grep -c 'abs.twimg.com' "$root/requests.log")" "3" "three stalled bundles end the walk"
+  : > "$root/requests.log"
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings2"
+  assert_eq "$(grep -c 'abs.twimg.com' "$root/requests.log")" "40" "a walk of misses stops at 40 requests"
+  assert_eq "$(cat "$root/findings2/x-bookmarks-queryid.txt")" "layout_changed" "and every bundle answering is a layout change"
   rm -rf "$root"
 }
 
@@ -1029,6 +1058,7 @@ test_walk_finds_the_query_in_a_renamed_bookmarks_chunk
 test_extraction_ignores_key_order_and_quoting
 test_a_layout_change_is_not_a_network_failure
 test_a_login_redirect_reads_as_expired_cookies
+test_the_walk_is_bounded_when_the_cdn_stalls
 test_default_mode_never_touches_the_browser
 test_unknown_mode_is_graphql_with_a_warning
 test_browser_mode_reads_the_response_from_the_har
