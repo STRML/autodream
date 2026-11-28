@@ -119,7 +119,7 @@ test_queryid_source_is_recorded(){
   assert_grep "$root/findings/x-bookmarks-queryid.txt" "^cache$" "a reused id is recorded as cache, not as a working walk"
   rm -f "$root/state/query-id"
   run_bm "$root" collect "$root/findings2"
-  assert_grep "$root/findings2/x-bookmarks-queryid.txt" "^failed$" "a walk that found nothing is recorded as failed"
+  assert_grep "$root/findings2/x-bookmarks-queryid.txt" "^layout_changed$" "a page that loaded but yielded no queryId is recorded as a layout change"
   X_CREDS_FILE="$root/does-not-exist" run_bm "$root" collect "$root/findings3"
   assert_grep "$root/findings3/x-bookmarks-queryid.txt" "^not_attempted$" "and an unconfigured run says the walk never ran"
   rm -rf "$root"
@@ -325,8 +325,12 @@ for a in "$@"; do
 done
 printf '%s\n' "$url" >> "$MOCK_LOG"
 case "$url" in
-  https://x.com/i/bookmarks) cat "$MOCK_HTML" > "$out"; printf '200' ;;
-  "$MOCK_CHUNK_URL") printf 'a:1,queryId:"WALKEDQID",operationName:"Bookmarks",b:2' > "$out"; printf '200' ;;
+  https://x.com/i/bookmarks) cat "$MOCK_HTML" > "$out"; printf '%s' "${MOCK_PAGE_W:-200}" ;;
+  "$MOCK_CHUNK_URL")
+    if [ -n "${MOCK_CHUNK_BODY:-}" ]; then cat "$MOCK_CHUNK_BODY" > "$out"
+    else printf 'a:1,queryId:"WALKEDQID",operationName:"Bookmarks",b:2' > "$out"; fi
+    printf '200' ;;
+  https://abs.twimg.com/*) [ -z "${MOCK_CHUNK_NETFAIL:-}" ] || exit 7; printf 'not found' > "$out"; printf '404' ;;
   *) printf 'not found' > "$out"; printf '404' ;;
 esac
 exit 0
@@ -349,6 +353,93 @@ test_walk_reaches_every_suffix_variant(){
     run_bm "$root" collect "$root/findings"
   assert_eq "$(cat "$root/state/query-id" 2>/dev/null)" "WALKEDQID" "the queryId behind the last suffix variant is found"
   assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "fresh" "and recorded as a fresh scrape"
+  rm -rf "$root"
+}
+
+live_chunk_map_page(){
+  printf '%s' '69734:"bundle.LoggedOutHome",69742:"bundle.Bookmarks",34778:"shared~bundle.BookmarkFolders~bundle.Bookmarks",82214:"shared~bundle.BookmarkFolders~bundle.Bookmarks~bundle.History",85606:"bundle.BookmarkFolders"}[e]||e)+"."+{4778:"0000000000000000",34778:"47babed521ca462c",69742:"42e81a56d4f49879",82214:"4b239bc2774dc1eb",85606:"c50b59a17542b379"}[e]+"a.js"'
+}
+
+test_walk_finds_the_query_in_a_renamed_bookmarks_chunk(){
+  echo "# regression: X moved the Bookmarks query into shared~...~bundle.Bookmarks~bundle.History (2026-11-19)"
+  local root; root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  live_chunk_map_page > "$root/page.html"
+  printf '%s' 'bookmarkTweetToFolder",operationType:"mutation",metadata:{featureSwitches:[],fieldToggles:[]}}},999252(e){e.exports={queryId:"fjf5b5Lu82lYMSBRhppK2g",operationName:"Bookmarks",operationType:"query",metadata:{featureSwitches:["rweb_video_screen_enabled"],fieldToggles:[]}}}' > "$root/chunk.js"
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_BODY="$root/chunk.js" \
+  MOCK_CHUNK_URL="https://abs.twimg.com/responsive-web/client-web/shared~bundle.BookmarkFolders~bundle.Bookmarks~bundle.History.4b239bc2774dc1eba.js" \
+    run_bm "$root" collect "$root/findings"
+  assert_eq "$(cat "$root/state/query-id" 2>/dev/null)" "fjf5b5Lu82lYMSBRhppK2g" "the queryId in the renamed chunk is found"
+  assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "fresh" "and recorded as a fresh scrape"
+  assert_nogrep "$root/requests.log" "bundle.BookmarkFolders\.c50b59a17542b379" "a chunk without bundle.Bookmarks in its name is not fetched"
+  rm -rf "$root"
+}
+
+walk_extracts(){ # $1=chunk body; prints the queryId the walk cached
+  local root; root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  printf '{7:"bundle.Bookmarks"}{7:"0123456789abcdef"}\n' > "$root/page.html"
+  printf '%s' "$1" > "$root/chunk.js"
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_BODY="$root/chunk.js" \
+  MOCK_CHUNK_URL="https://abs.twimg.com/responsive-web/client-web/bundle.Bookmarks.0123456789abcdefa.js" \
+    run_bm "$root" collect "$root/findings"
+  cat "$root/state/query-id" 2>/dev/null
+  rm -rf "$root"
+}
+
+test_extraction_ignores_key_order_and_quoting(){
+  echo "# the queryId is read from the Bookmarks operation object whatever its key order or quote style"
+  assert_eq "$(walk_extracts 'e.exports={queryId:"DQ1",operationName:"Bookmarks",operationType:"query"}')" "DQ1" "double quotes, queryId first"
+  assert_eq "$(walk_extracts 'e.exports={operationName:"Bookmarks",operationType:"query",queryId:"REORD"}')" "REORD" "operationName first"
+  local single_quoted="e.exports={queryId:'SQ1',operationName:'Bookmarks'}"
+  assert_eq "$(walk_extracts "$single_quoted")" "SQ1" "single quotes"
+  assert_eq "$(walk_extracts 'e.exports={queryId:`BT1`,operationName:`Bookmarks`}')" "BT1" "backticks"
+  assert_eq "$(walk_extracts '{"queryId":"QK1","operationName":"Bookmarks"}')" "QK1" "quoted keys"
+  assert_eq "$(walk_extracts 'e.exports={queryId:"-a_B9z",operationName:"Bookmarks"}')" "-a_B9z" "an id with - and _"
+  assert_eq "$(walk_extracts 'e.exports={queryId:"NOPE",operationName:"BookmarksSearch"},x={queryId:"YES",operationName:"Bookmarks"}')" "YES" "a longer operation name is not Bookmarks"
+  assert_eq "$(walk_extracts 'e.exports={queryId:"OTHER",operationName:"Likes"},x={operationName:"Bookmarks",metadata:{a:1}}')" "" "an id from a neighbouring object is never taken"
+}
+
+test_a_layout_change_is_not_a_network_failure(){
+  echo "# a page that loads but holds no Bookmarks query reads as a layout change; a page that does not load reads as failed"
+  local root; root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  printf '{7:"bundle.Bookmarks"}{7:"0123456789abcdef"}\n' > "$root/page.html"
+  printf '%s' 'params:{id:`DfUl7Gk7hsgi0EYLDnmcQw`,metadata:{},name:`BookmarkTimeline`,operationKind:`query`,text:null}' > "$root/chunk.js"
+  printf '{"id":"50","author":"earlier","url":"https://x.com/earlier/status/50","text":"earlier post","links":[],"read_on":null}\n' > "$root/state/seen.jsonl"
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_BODY="$root/chunk.js" \
+  MOCK_CHUNK_URL="https://abs.twimg.com/responsive-web/client-web/bundle.Bookmarks.0123456789abcdefa.js" \
+    run_bm "$root" collect "$root/findings"
+  assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "layout_changed" "a bundle without the query is a layout change"
+  assert_grep "$root/findings/x-bookmarks.md" "earlier post" "the unread bookmark already on disk is still shown"
+  assert_grep "$root/findings/x-bookmarks.md" "X changed its page layout" "the report says X changed its layout"
+  assert_nogrep "$root/findings/x-bookmarks.md" "could not reach X" "and does not call it a network failure"
+
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_NETFAIL=1 MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings2"
+  assert_eq "$(cat "$root/findings2/x-bookmarks-queryid.txt")" "failed" "bundles that could not be downloaded are a network failure"
+
+  : > "$root/empty.html"
+  MOCK_HTML="$root/empty.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings3"
+  assert_eq "$(cat "$root/findings3/x-bookmarks-queryid.txt")" "failed" "a page that did not load is a network failure"
+  rm -rf "$root"
+}
+
+test_a_login_redirect_reads_as_expired_cookies(){
+  echo "# X now answers expired cookies with a 307 to /i/jf/onboarding and no body"
+  local root; root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  : > "$root/empty.html"
+  MOCK_HTML="$root/empty.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_URL="https://unused.invalid/" \
+  MOCK_PAGE_W='307 https://x.com/i/jf/onboarding/web?redirect_after_login=%2Fi%2Fbookmarks&mode=login' \
+    run_bm "$root" collect "$root/findings"
+  assert_grep "$root/findings/x-bookmarks.md" "expired or invalid" "the redirect is read as expired cookies, in the wording cookie-cadence counts"
+  assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "failed" "and the walk is recorded as failed, not as a layout change"
   rm -rf "$root"
 }
 
@@ -934,6 +1025,10 @@ test_state_write_failure_is_not_no_unread
 test_state_write_failure_after_failed_fetch
 test_state_write_failure_keeps_earlier_unread
 test_walk_reaches_every_suffix_variant
+test_walk_finds_the_query_in_a_renamed_bookmarks_chunk
+test_extraction_ignores_key_order_and_quoting
+test_a_layout_change_is_not_a_network_failure
+test_a_login_redirect_reads_as_expired_cookies
 test_default_mode_never_touches_the_browser
 test_unknown_mode_is_graphql_with_a_warning
 test_browser_mode_reads_the_response_from_the_har
