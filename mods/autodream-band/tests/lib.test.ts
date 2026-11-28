@@ -104,6 +104,15 @@ describe('triagePrompt', () => {
     expect(text).toContain('## Triage decisions')
   })
 
+  test('checks for work already in flight before executing an approved decision', async () => {
+    expect(text).toContain('git branch -a')
+    expect(text).toContain('git worktree list')
+    expect(text).toContain('gh pr list --search')
+    expect(text).toContain('another triage session')
+    expect(text).toContain('do not dispatch a duplicate')
+    expect(text.indexOf('git worktree list')).toBeLessThan(text.indexOf('If approved: execute it'))
+  })
+
   test('keeps review.sh\'s guardrail: global files need per-edit approval', async () => {
     expect(text).toContain('explicit per-edit approval')
   })

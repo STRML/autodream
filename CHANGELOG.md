@@ -2,6 +2,12 @@
 
 All notable changes to cc-autodream. Format loosely follows Keep a Changelog.
 
+## 2026-11-28
+
+### Changed
+- **The morning triage looks for work already in flight before it executes an approved decision.** On 2026-11-28 two triage sessions, one for the 11-25 report and one started 11-27, each dispatched a fix for the X Bookmarks queryId walk. A new step before execution has the session run `git branch -a`, `git worktree list` and `gh pr list --search` in the target repo and look for another triage session on the same item. If one exists, it reports that instead of dispatching a duplicate. The step is in `bin/review.sh`, the `autodream-band` mod's `triagePrompt` and the `/autodream` skill, which mirror each other by hand.
+- **A bounded poll loop inside one REPL script is no longer a `tool_loop`.** A `for` or `while` with `await sleep` and a break condition is the recommended in-script wait pattern, and its inner `$` and Bash calls are not retried commands. The 2026-11-25 report scored two sessions that way (913311a3a9ee: 98 of 108 NAS probes came from loops of 50 and 48; 84589e37d829: 25 and 30 deploy-status curls from loops with `sleep(20000)`). `prompts/SESSION_TRIAGE.md` now scores such a loop only when its budget (iterations x sleep) exceeds the 600 s REPL script cap or it has no exit condition. `prompts/PROMPT.md` drops a `tool_loop` finding of that shape if one still reaches it.
+
 ## 2026-11-22
 
 ### Fixed

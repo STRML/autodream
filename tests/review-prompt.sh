@@ -192,6 +192,27 @@ test_temps_are_removed(){
   assert_eq "$after" "$before" "no question temp file survives the launch"
 }
 
+test_prompt_checks_for_work_in_flight_before_executing(){
+  local root; root=$(setup_env); mk_report "$root" 2020-01-02 "$Q_BLOCK"
+  run_review "$root" --force 2020-01-02
+  system_prompt "$root" > "$root/sp"
+  local phrase
+  for phrase in 'git branch -a' 'git worktree list' 'gh pr list --search' 'another triage session' 'do not dispatch a duplicate'; do
+    assert_grep "$root/sp" "$phrase" "the prompt names: $phrase"
+  done
+  local check_line exec_line
+  check_line=$(grep -n 'git worktree list' "$root/sp" | head -1 | cut -d: -f1)
+  exec_line=$(grep -n '^[0-9]*\. If approved' "$root/sp" | head -1 | cut -d: -f1)
+  [ -n "$check_line" ] && [ -n "$exec_line" ] && [ "$check_line" -lt "$exec_line" ] \
+    && ok "the in-flight check comes before the step that executes" || no "the in-flight check comes before the step that executes (check=$check_line exec=$exec_line)"
+  local copy
+  for copy in skills/autodream/SKILL.md mods/autodream-band/hooks/lib.ts; do
+    for phrase in 'git branch -a' 'git worktree list' 'gh pr list --search' 'another triage session'; do
+      grep -Fq "$phrase" "$REPO/$copy" && ok "$copy names: $phrase" || no "$copy does not name: $phrase"
+    done
+  done
+}
+
 model_arg(){ cat "$1/argv/arg7" 2>/dev/null; }
 model_flag(){ cat "$1/argv/arg6" 2>/dev/null; }
 
@@ -235,6 +256,7 @@ test_legacy_report_uses_the_heading_fallback
 test_launch_prompt_is_an_instruction
 test_prompt_does_not_ask_for_the_whole_report
 test_prompt_names_the_ask_gate_metadata
+test_prompt_checks_for_work_in_flight_before_executing
 test_missing_section_still_launches
 test_cap_is_all_or_nothing
 test_oversized_legacy_report_points_at_the_heading

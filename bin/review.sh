@@ -251,8 +251,9 @@ Workflow:
 2. Say what you checked or could not check since the report was written, if anything (a file that now exists, a count that moved).
 3. Recommend one concrete action from (c). Be opinionated — the user trusts your judgment.
 4. Wait for: approve / modify / skip / discuss.
-5. If approved: execute (run shell commands, edit files — you have bypassPermissions). If modified: incorporate the change, confirm, then execute. If skipped or discussed: log the decision in a one-line follow-up comment at the bottom of $REPORT under a "## Triage decisions" section (create if absent).
-6. Move to the next question. Don't batch multiple questions in one turn.
+5. Before you execute an approved decision, look for work already in flight on the same item in the target repo. Run \`git branch -a\`, \`git worktree list\` and \`gh pr list --search "<keywords of the item>" --state all\`, each as its own command from that repo, and look for another triage session already working it (a branch, worktree or PR it created today, or a decision logged for the same item under "## Triage in progress" or "## Triage decisions" in another report beside the one you are triaging). If one exists, tell the user what it is (branch, worktree or PR URL, and its state) and do not dispatch a duplicate; log "already in flight: <reference>" as the decision and move on.
+6. If approved: execute (run shell commands, edit files — you have bypassPermissions). If modified: incorporate the change, confirm, then execute. If skipped or discussed: log the decision in a one-line follow-up comment at the bottom of $REPORT under a "## Triage decisions" section (create if absent).
+7. Move to the next question. Don't batch multiple questions in one turn.
 
 When all open questions are resolved, write a brief summary at the bottom of $REPORT under "## Triage decisions", thank the user, and exit.
 

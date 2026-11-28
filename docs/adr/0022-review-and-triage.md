@@ -191,7 +191,7 @@ Status: accepted · Date: 2026-11-21 · Code: `mods/autodream-band/hooks/lib.ts`
 
 ### Consequences
 
-Nothing keeps the copy in step. When review.sh's rules or skip condition change, check the prompt and `nothingToTriage` in the same change.
+Nothing keeps the copy in step. When review.sh's rules or skip condition change, check the prompt and `nothingToTriage` in the same change. `skills/autodream/SKILL.md` carries a third copy of the walk. The check for work already in flight (step 5, added 2026-11-28 after two triage sessions dispatched the same X Bookmarks fix) is in all three, and `tests/review-prompt.sh` fails if any copy loses it.
 
 ## a cmux triage launch is deduplicated by a claim directory plus a confirmed token bound to the report's digest
 
