@@ -11,6 +11,9 @@ FAIL=0
 tmproot="${TMPDIR:-/tmp}"
 SANDBOX="$(mktemp -d "${tmproot%/}/notes-path.XXXXXX")"
 
+mkdir -p "$SANDBOX/fakehome"
+export HOME="$SANDBOX/fakehome"
+unset AUTODREAM_DIR AUTODREAM_NOTES_FILE
 export AUTODREAM_CONFIG="$SANDBOX/nonexistent-config"
 trap 'rm -rf "$SANDBOX"' EXIT
 
@@ -64,6 +67,45 @@ if [ -s "$INSTALL3/notes.md" ] && grep -q "seam note" "$INSTALL3/notes.md"; then
   ok "the note landed in the install dir both halves resolve to"
 else
   nope "the note landed in the install dir both halves resolve to" "missing from $INSTALL3/notes.md"
+fi
+
+NOTES_ARGS="$SANDBOX/args/notes.md"
+TODAY="$(date +%F)"
+write_note() { AUTODREAM_NOTES_FILE="$NOTES_ARGS" bash "$WRITER" "$@" >/dev/null 2>&1; }
+last_note() { tail -n 1 "$NOTES_ARGS"; }
+
+write_note "text first" --expires 2026-12-01
+if [ "$(last_note)" = "- [$TODAY] (expires 2026-12-01) text first" ]; then ok "--expires after the text sets the expiry and leaves it out of the text"; else nope "--expires after the text sets the expiry and leaves it out of the text" "got: $(last_note)"; fi
+
+write_note --expires 2026-12-02 "flag first"
+if [ "$(last_note)" = "- [$TODAY] (expires 2026-12-02) flag first" ]; then ok "--expires before the text still works"; else nope "--expires before the text still works" "got: $(last_note)"; fi
+
+write_note "no expiry"
+if [ "$(last_note)" = "- [$TODAY] no expiry" ]; then ok "a note with no expiry carries none"; else nope "a note with no expiry carries none" "got: $(last_note)"; fi
+
+write_note one two --expires 2026-12-03 three
+if [ "$(last_note)" = "- [$TODAY] (expires 2026-12-03) one two three" ]; then ok "--expires between words is lifted out and the words are joined"; else nope "--expires between words is lifted out and the words are joined" "got: $(last_note)"; fi
+
+if grep -q -- '--expires' "$NOTES_ARGS"; then nope "no note keeps a literal --expires" "$(grep -- '--expires' "$NOTES_ARGS")"; else ok "no note keeps a literal --expires"; fi
+
+LINES_BEFORE="$(wc -l < "$NOTES_ARGS" | tr -d ' ')"
+for bad in "tomorrow" "2026-13" "2026-12-1" "20261201" ""; do
+  AUTODREAM_NOTES_FILE="$NOTES_ARGS" bash "$WRITER" "bad date" --expires "$bad" >/dev/null 2>&1
+  rc=$?
+  if [ "$rc" -eq 2 ]; then ok "--expires '$bad' exits 2"; else nope "--expires '$bad' exits 2" "exit $rc"; fi
+done
+AUTODREAM_NOTES_FILE="$NOTES_ARGS" bash "$WRITER" "dangling" --expires >/dev/null 2>&1
+if [ "$?" -eq 2 ]; then ok "--expires with no date exits 2"; else nope "--expires with no date exits 2" "did not exit 2"; fi
+AUTODREAM_NOTES_FILE="$NOTES_ARGS" bash "$WRITER" --expires 2026-12-01 >/dev/null 2>&1
+if [ "$?" -eq 2 ]; then ok "a date with no text exits 2"; else nope "a date with no text exits 2" "did not exit 2"; fi
+USAGE_OUT="$(AUTODREAM_NOTES_FILE="$NOTES_ARGS" bash "$WRITER" "x" --expires nope 2>&1 >/dev/null)"
+case "$USAGE_OUT" in *usage:*) ok "a bad date prints the usage message" ;; *) nope "a bad date prints the usage message" "got: $USAGE_OUT" ;; esac
+if [ "$(wc -l < "$NOTES_ARGS" | tr -d ' ')" = "$LINES_BEFORE" ]; then ok "a rejected call writes nothing"; else nope "a rejected call writes nothing" "notes.md grew"; fi
+
+if [ -e "$SANDBOX/fakehome/.claude/autodream/notes.md" ]; then
+  nope "no test in this suite wrote the legacy HOME path" "legacy file exists"
+else
+  ok "no test in this suite wrote the legacy HOME path"
 fi
 
 printf '\npassed: %d   failed: %d\n' "$PASS" "$FAIL"

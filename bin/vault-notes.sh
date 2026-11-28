@@ -80,6 +80,28 @@ note_body() {
   awk 'NR==1 && $0=="---" { fm=1; next } fm && $0=="---" { fm=0; next } !fm { print }' "$1" 2>/dev/null
 }
 
+notes_scan() {
+  awk -v mode="$1" -v today="$2" '
+    function date_re() { return "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" }
+    /^- \[/ {
+      line = $0; until = ""
+      if (match(line, " --expires " date_re() "[ \t]*$")) {
+        until = substr(line, RSTART + 11, 10)
+        line = substr(line, 1, RSTART - 1)
+        if (match(line, /^- \[[^]]*\] /)) line = substr(line, 1, RLENGTH) "(expires " until ") " substr(line, RLENGTH + 1)
+      } else if (match(line, "^- \\[[^]]*\\] \\(expires " date_re() "\\)")) {
+        until = substr(line, RSTART + RLENGTH - 11, 10)
+      }
+      if (until != "" && until < today) { expired++; next }
+      active++
+      if (mode == "text") print line
+      next
+    }
+    mode == "text" { print }
+    END { if (mode == "active") print active + 0; if (mode == "expired") print expired + 0 }
+  ' "$3" 2>/dev/null
+}
+
 tag_transcript() {
   local sid="$1" roots="${SESSION_ROOTS:-${PROJECTS_DIR:-}}" d r p=""
   case "$sid" in ''|*[!A-Za-z0-9._-]*) return 0 ;; esac
@@ -134,10 +156,11 @@ collect() {
   if [ -s "$NOTES_FILE" ]; then
     {
       printf '## From %s\n\n' "$NOTES_FILE"
-      cat "$NOTES_FILE"
+      notes_scan text "$report_date" "$NOTES_FILE"
       printf '\n'
     } >> "$body"
-    active=$(( active + $(count_matches '^- \[' "$NOTES_FILE") ))
+    active=$(( active + $(notes_scan active "$report_date" "$NOTES_FILE") ))
+    expired=$(( expired + $(notes_scan expired "$report_date" "$NOTES_FILE") ))
   fi
 
   local inbox; inbox="$(vault_subdir inbox)"

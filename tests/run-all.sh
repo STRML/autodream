@@ -402,6 +402,28 @@ test_notes_expiry_uses_report_date(){
   rm -rf "$root"
 }
 
+test_notes_file_expiry_both_forms(){
+  echo "# operator notes: notes.md lines expire in both the (expires DATE) form and the legacy trailing --expires DATE form"
+  local root; root=$(setup_env); mk_session "$root" s1
+  {
+    printf -- '- [2019-11-01] legacy-stale note --expires 2019-12-01\n'
+    printf -- '- [2019-11-02] legacy-live note --expires 2020-06-01\n'
+    printf -- '- [2019-11-03] (expires 2019-12-01) modern-stale note\n'
+    printf -- '- [2019-11-04] (expires 2020-06-01) modern-live note\n'
+    printf -- '- [2019-11-05] plain note\n'
+  } > "$root/autodream/notes.md"
+  run_dream "$root"
+  local f; f="$(fdir "$root")/operator-notes.md"
+  assert_nogrep "$f" "legacy-stale" "an expired legacy note is dropped"
+  assert_nogrep "$f" "modern-stale" "an expired (expires DATE) note is dropped"
+  assert_grep "$f" "^- \[2019-11-02\] (expires 2020-06-01) legacy-live note$" "a live legacy note is rewritten to the one format the prompt parses"
+  assert_nogrep "$f" "\-\-expires" "no literal --expires reaches the model"
+  assert_grep "$f" "modern-live note" "a live (expires DATE) note is kept"
+  assert_grep "$f" "plain note" "a note with no expiry is kept"
+  assert_grep "$f" "active: 3   expired-and-dropped: 2" "the header counts three active and two expired"
+  rm -rf "$root"
+}
+
 focus_at(){ # $1=local day $2=local time — the UTC taggedAt the mod would write for that LOCAL moment
   TZ=UTC pdate_fmt_epoch "$(pdate_epoch "$1 $2:00")" +%Y-%m-%dT%H:%M:%S.000Z
 }
@@ -4882,6 +4904,7 @@ _run test_notes_header_only_file_does_not_abort
 _run test_notes_icloud_placeholder_is_counted
 _run test_notes_placeholder_and_real_file_counted_once
 _run test_notes_expiry_uses_report_date
+_run test_notes_file_expiry_both_forms
 _run test_focus_tag_reaches_the_report_and_is_consumed
 _run test_focus_tag_is_held_for_its_day
 _run test_focus_tag_day_is_the_local_day
