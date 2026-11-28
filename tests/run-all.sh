@@ -424,6 +424,24 @@ test_notes_file_expiry_both_forms(){
   rm -rf "$root"
 }
 
+test_notes_file_unreadable_is_reported(){
+  echo "# operator notes: a notes.md that exists but cannot be read is reported, not fatal"
+  local root; root=$(setup_env); mk_session "$root" s1
+  printf -- '- [2019-11-05] plain note\n' > "$root/autodream/notes.md"
+  chmod 000 "$root/autodream/notes.md"
+  if [ -r "$root/autodream/notes.md" ]; then
+    ok "skipped: this user can read a mode 000 file"
+  else
+    run_dream "$root"
+    local f; f="$(fdir "$root")/operator-notes.md"
+    assert_file "$f" "operator-notes.md is still written"
+    assert_grep "$f" "notes.md — UNREADABLE" "the unreadable notes file is named"
+    assert_grep "$f" "unreadable: 1" "the header counts it as unreadable"
+  fi
+  chmod 600 "$root/autodream/notes.md"
+  rm -rf "$root"
+}
+
 focus_at(){ # $1=local day $2=local time — the UTC taggedAt the mod would write for that LOCAL moment
   TZ=UTC pdate_fmt_epoch "$(pdate_epoch "$1 $2:00")" +%Y-%m-%dT%H:%M:%S.000Z
 }
@@ -4905,6 +4923,7 @@ _run test_notes_icloud_placeholder_is_counted
 _run test_notes_placeholder_and_real_file_counted_once
 _run test_notes_expiry_uses_report_date
 _run test_notes_file_expiry_both_forms
+_run test_notes_file_unreadable_is_reported
 _run test_focus_tag_reaches_the_report_and_is_consumed
 _run test_focus_tag_is_held_for_its_day
 _run test_focus_tag_day_is_the_local_day

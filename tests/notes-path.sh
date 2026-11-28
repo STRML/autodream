@@ -86,6 +86,9 @@ if [ "$(last_note)" = "- [$TODAY] no expiry" ]; then ok "a note with no expiry c
 write_note one two --expires 2026-12-03 three
 if [ "$(last_note)" = "- [$TODAY] (expires 2026-12-03) one two three" ]; then ok "--expires between words is lifted out and the words are joined"; else nope "--expires between words is lifted out and the words are joined" "got: $(last_note)"; fi
 
+write_note $'first line\nsecond line' --expires 2026-12-04
+if [ "$(last_note)" = "- [$TODAY] (expires 2026-12-04) first line second line" ] && [ "$(grep -c 'second line' "$NOTES_ARGS")" = 1 ]; then ok "a newline in the text is joined so a note stays one line"; else nope "a newline in the text is joined so a note stays one line" "got: $(last_note)"; fi
+
 if grep -q -- '--expires' "$NOTES_ARGS"; then nope "no note keeps a literal --expires" "$(grep -- '--expires' "$NOTES_ARGS")"; else ok "no note keeps a literal --expires"; fi
 
 LINES_BEFORE="$(wc -l < "$NOTES_ARGS" | tr -d ' ')"

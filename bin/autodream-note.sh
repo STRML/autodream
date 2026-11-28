@@ -17,6 +17,7 @@ while [ $# -gt 0 ]; do
     *) TEXT="${TEXT:+$TEXT }$1"; shift ;;
   esac
 done
+TEXT="$(printf '%s' "$TEXT" | tr '\r\n' '  ')"
 [ -n "$TEXT" ] || usage
 
 mkdir -p "$(dirname "$NOTES")"

@@ -247,4 +247,4 @@ Status: accepted · Date: 2026-11-28 · Code: `bin/autodream-note.sh`, `bin/vaul
 - `tests/notes-path.sh` runs with `HOME` pointed into its sandbox and with `AUTODREAM_DIR` and `AUTODREAM_NOTES_FILE` unset. Its sample notes (`env-routed note`, `symlink-routed note`, `seam note`) reached the real `notes.md` when the path resolver regressed under the old test.
 
 ### Consequences
-A note whose text really ends in ` --expires <date>` is read as an expiry. A multi-line note loses only its first line when it expires, and no writer produces multi-line notes today.
+A note whose text really ends in ` --expires <date>` is read as an expiry. The writer joins a newline in the text into a space, so a note stays one line. A multi-line note edited into `notes.md` by hand loses only its first line when it expires. A `notes.md` that exists but cannot be read is reported as unreadable, the way an unreadable vault note is, and does not stop `collect`.

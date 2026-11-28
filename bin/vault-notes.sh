@@ -153,7 +153,11 @@ collect() {
   local body; body="$(mktemp)"
   trap 'rm -f "$body"' RETURN
 
-  if [ -s "$NOTES_FILE" ]; then
+  if [ -s "$NOTES_FILE" ] && [ ! -r "$NOTES_FILE" ]; then
+    unreadable=$(( unreadable + 1 ))
+    printf '## note: notes.md — UNREADABLE\n\n%s exists but could not be read, so no line note was read this run. Mention it in the Operator notes section so the user knows notes were missed.\n\n' \
+      "$NOTES_FILE" >> "$body"
+  elif [ -s "$NOTES_FILE" ]; then
     {
       printf '## From %s\n\n' "$NOTES_FILE"
       notes_scan text "$report_date" "$NOTES_FILE"
