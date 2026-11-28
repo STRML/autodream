@@ -325,7 +325,7 @@ for a in "$@"; do
 done
 printf '%s\n' "$url" >> "$MOCK_LOG"
 case "$url" in
-  https://x.com/i/bookmarks) cat "$MOCK_HTML" > "$out"; printf '%s' "${MOCK_PAGE_W:-200}" ;;
+  https://x.com/i/bookmarks) cat "$MOCK_HTML" > "$out"; printf '%s' "${MOCK_PAGE_W:-200}"; exit "${MOCK_PAGE_EXIT:-0}" ;;
   "$MOCK_CHUNK_URL")
     if [ -n "${MOCK_CHUNK_BODY:-}" ]; then cat "$MOCK_CHUNK_BODY" > "$out"
     else printf 'a:1,queryId:"WALKEDQID",operationName:"Bookmarks",b:2' > "$out"; fi
@@ -429,6 +429,10 @@ test_a_layout_change_is_not_a_network_failure(){
     run_bm "$root" collect "$root/findings3"
   assert_eq "$(cat "$root/findings3/x-bookmarks-queryid.txt")" "failed" "a page that did not load is a network failure"
 
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_PAGE_EXIT=28 MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings6"
+  assert_eq "$(cat "$root/findings6/x-bookmarks-queryid.txt")" "failed" "a page whose download did not finish is a network failure, even with a 200"
+
   MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_CODE=503 MOCK_CHUNK_URL="https://unused.invalid/" \
     run_bm "$root" collect "$root/findings4"
   assert_eq "$(cat "$root/findings4/x-bookmarks-queryid.txt")" "failed" "a CDN answering 503 is a network failure, not a layout change"
@@ -455,7 +459,7 @@ test_a_login_redirect_reads_as_expired_cookies(){
 }
 
 test_the_walk_is_bounded_when_the_cdn_stalls(){
-  echo "# the walk stops at the third bundle that does not answer, and never makes more than 40 requests"
+  echo "# the walk stops at the third bundle that does not answer, and tries every candidate while they answer"
   local root; root=$(setup)
   rm -f "$root/state/query-id"
   make_walk_shim "$root/bin"
@@ -467,7 +471,7 @@ test_the_walk_is_bounded_when_the_cdn_stalls(){
   : > "$root/requests.log"
   MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_URL="https://unused.invalid/" \
     run_bm "$root" collect "$root/findings2"
-  assert_eq "$(grep -c 'abs.twimg.com' "$root/requests.log")" "40" "a walk of misses stops at 40 requests"
+  assert_eq "$(grep -c 'abs.twimg.com' "$root/requests.log")" "51" "a walk of misses tries all 17 suffixes of all three Bookmarks chunks"
   assert_eq "$(cat "$root/findings2/x-bookmarks-queryid.txt")" "layout_changed" "and every bundle answering is a layout change"
   rm -rf "$root"
 }

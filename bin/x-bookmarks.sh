@@ -178,7 +178,7 @@ extract_qid() {
 BOOKMARKS_CHUNK_NAME='([^"]*~)?bundle\.Bookmarks(~[^"]*)?'
 bookmarks_chunk_ids() {
   grep -oE "(^|[^0-9])[0-9]+:\"${BOOKMARKS_CHUNK_NAME}\"" "$1" 2>/dev/null \
-    | sed -E 's/^[^0-9]*//; s/:.*//' | awk '!seen[$0]++' | head -n 6
+    | sed -E 's/^[^0-9]*//; s/:.*//' | awk '!seen[$0]++'
 }
 chunk_map_value() { grep -oE "(^|[^0-9])$2:\"$3\"" "$1" 2>/dev/null | sed -E 's/^[^"]*"//; s/"$//'; }
 
@@ -204,7 +204,8 @@ login_redirect() {
 
 detect_query_id() {
   local html="$TMP/bookmarks.html" w code location
-  w=$(curl_x --config "$COOKIE_CFG" -o "$html" -w '%{http_code} %{redirect_url}' "https://x.com/i/bookmarks" 2>/dev/null)
+  w=$(curl_x --config "$COOKIE_CFG" -o "$html" -w '%{http_code} %{redirect_url}' "https://x.com/i/bookmarks" 2>/dev/null) \
+    || { fail "could not load x.com/i/bookmarks (the download did not finish)"; return 1; }
   code=${w%% *}
   case "$w" in *" "*) location=${w#* } ;; *) location="" ;; esac
   if login_redirect "$location"; then
@@ -235,7 +236,7 @@ detect_query_id() {
       *)   unanswered=$(( unanswered + 1 ))
            [ "$unanswered" -lt 3 ] || break ;;
     esac
-  done < <(awk '!seen[$0]++' "$cands" | head -n 40)
+  done < <(awk '!seen[$0]++' "$cands")
 
   if [ "$unanswered" -gt 0 ]; then
     fail "$unanswered of X's JS bundles did not download (an HTTP error or the network), so a layout change cannot be told from a CDN failure"
