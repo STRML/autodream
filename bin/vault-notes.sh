@@ -87,7 +87,7 @@ notes_scan() {
       line = $0; until = ""
       if (match(line, "^- \\[[^]]*\\] \\(expires " date_re() "\\)")) {
         until = substr(line, RSTART + RLENGTH - 11, 10)
-      } else if (match(line, " --expires " date_re() "[ \t]*$")) {
+      } else if (match(line, " --expires " date_re() "[ \t\r]*$")) {
         until = substr(line, RSTART + 11, 10)
         line = substr(line, 1, RSTART - 1)
         if (match(line, /^- \[[^]]*\] /)) line = substr(line, 1, RLENGTH) "(expires " until ") " substr(line, RLENGTH + 1)
@@ -345,7 +345,7 @@ publish() {
 }
 
 status() {
-  printf 'notes file:  %s%s\n' "$NOTES_FILE" "$([ -s "$NOTES_FILE" ] && printf ' (%s line notes)' "$(count_matches '^- \[' "$NOTES_FILE")" || printf ' (absent/empty)')"
+  printf 'notes file:  %s%s\n' "$NOTES_FILE" "$([ -s "$NOTES_FILE" ] && printf ' (%s line notes)' "$(notes_scan active "$TODAY" "$NOTES_FILE")" || printf ' (absent/empty)')"
   printf 'focus tags:  %s%s\n' "$TAGS_FILE" "$([ -s "$TAGS_FILE" ] && printf ' (%s tagged, %s consumed)' "$(count_matches . "$TAGS_FILE")" "$(count_matches . "$TAGS_LEDGER")" || printf ' (absent/empty)')"
   if [ -z "$VAULT_DIR" ]; then
     printf 'vault:       not configured (set AUTODREAM_VAULT_DIR in %s/config)\n' "$AUTODREAM_DIR"

@@ -89,6 +89,11 @@ if [ "$(last_note)" = "- [$TODAY] (expires 2026-12-03) one two three" ]; then ok
 write_note $'first line\nsecond line' --expires 2026-12-04
 if [ "$(last_note)" = "- [$TODAY] (expires 2026-12-04) first line second line" ] && [ "$(grep -c 'second line' "$NOTES_ARGS")" = 1 ]; then ok "a newline in the text is joined so a note stays one line"; else nope "a newline in the text is joined so a note stays one line" "got: $(last_note)"; fi
 
+write_note "equals form" --expires=2026-12-05
+if [ "$(last_note)" = "- [$TODAY] (expires 2026-12-05) equals form" ]; then ok "--expires=DATE is parsed like --expires DATE"; else nope "--expires=DATE is parsed like --expires DATE" "got: $(last_note)"; fi
+AUTODREAM_NOTES_FILE="$NOTES_ARGS" bash "$WRITER" "bad equals" --expires=soon >/dev/null 2>&1
+if [ "$?" -eq 2 ]; then ok "--expires=soon exits 2"; else nope "--expires=soon exits 2" "did not exit 2"; fi
+
 if grep -q -- '--expires' "$NOTES_ARGS"; then nope "no note keeps a literal --expires" "$(grep -- '--expires' "$NOTES_ARGS")"; else ok "no note keeps a literal --expires"; fi
 
 LINES_BEFORE="$(wc -l < "$NOTES_ARGS" | tr -d ' ')"
@@ -104,6 +109,12 @@ if [ "$?" -eq 2 ]; then ok "a date with no text exits 2"; else nope "a date with
 USAGE_OUT="$(AUTODREAM_NOTES_FILE="$NOTES_ARGS" bash "$WRITER" "x" --expires nope 2>&1 >/dev/null)"
 case "$USAGE_OUT" in *usage:*) ok "a bad date prints the usage message" ;; *) nope "a bad date prints the usage message" "got: $USAGE_OUT" ;; esac
 if [ "$(wc -l < "$NOTES_ARGS" | tr -d ' ')" = "$LINES_BEFORE" ]; then ok "a rejected call writes nothing"; else nope "a rejected call writes nothing" "notes.md grew"; fi
+
+STATUS_FILE="$SANDBOX/status/notes.md"
+mkdir -p "$SANDBOX/status"
+printf -- '- [2019-11-01] (expires 2019-12-01) stale\n- [2019-11-02] stale legacy --expires 2019-12-01\n- [2019-11-03] live\n' > "$STATUS_FILE"
+STATUS_OUT="$(AUTODREAM_DIR="$SANDBOX/install1/autodream" AUTODREAM_NOTES_FILE="$STATUS_FILE" bash "$REPO/bin/vault-notes.sh" status 2>/dev/null | grep -m1 'notes file')"
+case "$STATUS_OUT" in *"(1 line notes)"*) ok "status counts only the unexpired line notes" ;; *) nope "status counts only the unexpired line notes" "got: $STATUS_OUT" ;; esac
 
 if [ -e "$SANDBOX/fakehome/.claude/autodream/notes.md" ]; then
   nope "no test in this suite wrote the legacy HOME path" "legacy file exists"

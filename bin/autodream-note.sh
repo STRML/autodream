@@ -14,6 +14,7 @@ TEXT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --expires) [ $# -ge 2 ] && is_date "$2" || usage; EXPIRES="$2"; shift 2 ;;
+    --expires=*) is_date "${1#--expires=}" || usage; EXPIRES="${1#--expires=}"; shift ;;
     *) TEXT="${TEXT:+$TEXT }$1"; shift ;;
   esac
 done

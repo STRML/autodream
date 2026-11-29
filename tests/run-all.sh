@@ -466,6 +466,16 @@ test_notes_file_all_expired_still_lists_them(){
   rm -rf "$root"
 }
 
+test_notes_file_crlf_legacy_expiry(){
+  echo "# operator notes: a CRLF notes.md still expires a legacy trailing --expires line"
+  local root; root=$(setup_env); mk_session "$root" s1
+  printf -- '- [2019-11-05] crlf-stale note --expires 2019-12-01\r\n- [2019-11-06] crlf-live note\r\n' > "$root/autodream/notes.md"
+  run_dream "$root"
+  local f; f="$(fdir "$root")/operator-notes.md"
+  assert_grep "$f" "active: 1   expired-and-dropped: 1" "the CRLF legacy line is expired"
+  rm -rf "$root"
+}
+
 focus_at(){ # $1=local day $2=local time — the UTC taggedAt the mod would write for that LOCAL moment
   TZ=UTC pdate_fmt_epoch "$(pdate_epoch "$1 $2:00")" +%Y-%m-%dT%H:%M:%S.000Z
 }
@@ -4948,6 +4958,7 @@ _run test_notes_placeholder_and_real_file_counted_once
 _run test_notes_expiry_uses_report_date
 _run test_notes_file_expiry_both_forms
 _run test_notes_file_unreadable_is_reported
+_run test_notes_file_crlf_legacy_expiry
 _run test_notes_file_explicit_expiry_beats_trailing_text
 _run test_notes_file_all_expired_still_lists_them
 _run test_focus_tag_reaches_the_report_and_is_consumed
