@@ -191,7 +191,7 @@ Status: accepted · Date: 2026-11-21 · Code: `mods/autodream-band/hooks/lib.ts`
 
 ### Consequences
 
-Nothing keeps the copy in step. When review.sh's rules or skip condition change, check the prompt and `nothingToTriage` in the same change. `skills/autodream/SKILL.md` carries a third copy of the walk. The check for work already in flight (step 5, added 2026-11-28 after two triage sessions dispatched the same X Bookmarks fix) is in all three, and `tests/review-prompt.sh` fails if any copy loses it. The check cannot be atomic: two sessions that start within minutes of each other and find nothing can both proceed, because sessions share no key for an item to claim. Creating the branch first only shrinks that window; the incident it answers was two sessions two days apart.
+Nothing keeps the copy in step. When review.sh's rules or skip condition change, check the prompt and `nothingToTriage` in the same change. `skills/autodream/SKILL.md` carries a third copy of the walk. The check for work already in flight (step 5, added 2026-11-28 after two triage sessions dispatched the same X Bookmarks fix) is in all three, and `tests/review-prompt.sh` fails if any copy loses it. Sessions share no key for an item, so the check is made atomic per target repo instead: the session takes a `triage-claim` directory in the repo's git common dir with `mkdir`, checks, creates the fix branch, then removes the claim with `rmdir`. A claim left by a session that died is the user's call: the prompt retries for five minutes, then asks.
 
 ## a cmux triage launch is deduplicated by a claim directory plus a confirmed token bound to the report's digest
 
