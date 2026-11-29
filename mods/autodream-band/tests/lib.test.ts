@@ -104,6 +104,11 @@ describe('triagePrompt', () => {
     expect(text).toContain('## Triage decisions')
   })
 
+  test('checks for work already in flight before executing an approved decision', async () => {
+    for (const phrase of ['triage-inflight.sh', 'git branch -a', 'git worktree list', 'gh pr list', 'another triage session', 'do not dispatch a duplicate', 'the fix branch name must carry a keyword', 'check was not performed', 'Exit 3 prints other reservations', 'as its first argument', 'changes no repo skips this step', 'reserve the fix']) expect(text).toContain(phrase)
+    expect(text.indexOf('triage-inflight.sh')).toBeLessThan(text.indexOf('If approved: execute it'))
+  })
+
   test('keeps review.sh\'s guardrail: global files need per-edit approval', async () => {
     expect(text).toContain('explicit per-edit approval')
   })

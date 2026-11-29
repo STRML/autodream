@@ -7631,6 +7631,16 @@ test_l1_deferred_ideas_require_explicit_deferral(){
   assert_eq "$excludes_machinery" "true" "harness machinery and subagent transcripts never yield deferred ideas"
 }
 
+test_l1_tool_loop_exempts_a_bounded_repl_poll(){
+  echo "# triage prompts: a bounded poll loop inside one REPL script is not a tool_loop"
+  local l1="$REPO/prompts/SESSION_TRIAGE.md"
+  local row; row=$(grep -F '| `tool_loop` |' "$l1")
+  local phrase
+  for phrase in 'bounded poll loop inside one REPL script' 'many Bash `tool_use` lines sharing one timestamp' 'UUID message ids' 'no `requestId`' 'iterations x sleep' '600 s REPL script cap' 'no exit condition' 'inner Bash and `$` calls add nothing'; do
+    case "$row" in *"$phrase"*) ok "the tool_loop row names: $phrase" ;; *) no "the tool_loop row does not name: $phrase" ;; esac
+  done
+}
+
 test_chunking_leaves_a_transcript_that_fits_alone(){
   echo "# chunking: a transcript that fits in one worker is read by one worker, exactly as before"
   local root; root=$(setup_env)
@@ -8098,6 +8108,7 @@ test_chunking_an_omp_session_cuts_the_day_then_chunks_the_live_chain(){
 _run test_chunking_reads_the_whole_conversation_in_chunks
 _run test_threads_chunked_triage_keeps_deferred_ideas
 _run test_l1_deferred_ideas_require_explicit_deferral
+_run test_l1_tool_loop_exempts_a_bounded_repl_poll
 _run test_chunking_leaves_a_transcript_that_fits_alone
 _run test_chunk_cap_drops_the_middle_and_counts_it
 _run test_chunk_cap_of_one_reads_one_chunk_never_the_whole_transcript
@@ -8125,7 +8136,7 @@ if [ -z "$_list" ]; then
   echo
   echo "===== unit suites ====="
 fi
-_suites="portable report-scripts stop-check-counts rollup l1-confine lib-project preflight adapters adapter-claude adapter-omp adapter-contract threads-state slim-transcript session-window merge-chunks chunk-transcript apply-pins review-skip review-cmux review-prompt notes-path tmp-cleanup dream-triage cookie-cadence x-bookmarks prune-worktrees triage-candidates pending-triage report-format l2-prompt autodream-web shard ci-scope comment-ratchet"
+_suites="portable triage-inflight report-scripts stop-check-counts rollup l1-confine lib-project preflight adapters adapter-claude adapter-omp adapter-contract threads-state slim-transcript session-window merge-chunks chunk-transcript apply-pins review-skip review-cmux review-prompt notes-path tmp-cleanup dream-triage cookie-cadence x-bookmarks prune-worktrees triage-candidates pending-triage report-format l2-prompt autodream-web shard ci-scope comment-ratchet"
 [ "$(uname -s)" = Darwin ] && _suites="$_suites scheduler-label autodream-now install-review-agent install-web-agent install-dry-run install-dir install-skill"
 for _suite in $_suites; do
   _owns || continue
