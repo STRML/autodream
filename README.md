@@ -12,7 +12,7 @@
 
 **Your coding agents work all day. `autodream` reviews their sessions while you sleep.**
 
-Every night at 03:15, `autodream` reads yesterday's Claude Code and OMP transcripts and leaves you one ranked morning report: what kept going wrong, which threads you dropped halfway, what changed in upstream CLIs, and which lessons are worth pinning to memory.
+Every night at 03:15, `autodream` reads yesterday's Claude Code, Codex, Antigravity (`agy`), and OMP transcripts and leaves you one ranked morning report: what kept going wrong, which threads you dropped halfway, what changed in upstream CLIs, and which lessons are worth pinning to memory.
 
 ![Lately dashboard: each night as one compact table per repo, with sessions, time, outcome counts, and newest goals](docs/screenshots/lately.png)
 
@@ -26,7 +26,7 @@ Every night at 03:15, `autodream` reads yesterday's Claude Code and OMP transcri
 | Grounded fixes, not vague advice | Every proposed rule or doc edit cites the exact `file:line` it inspected, and `review.sh` walks open questions one by one in the morning. |
 | Never drop a half-finished thread | Tracks open work across days in `threads.jsonl`, flags threads that go quiet, and lets you resume them with one command. |
 | Remember what worked | Promotes high-confidence lessons into Mnemopi memories automatically, and tracks upstream Claude Code, Codex, and OMP changelog updates overnight. |
-| Multi-machine and multi-harness | Scans every `~/.claude*/projects` directory, reads OMP session trees, and pulls remote hosts over read-only ssh before triaging. |
+| Multi-machine and multi-harness | Scans Claude Code (`~/.claude*/projects`), Codex (`~/.codex/sessions`), Antigravity (`~/.gemini/antigravity-cli/brain`), and OMP session trees, plus remote hosts over read-only ssh. |
 | Sandboxed by default | Layer 1 workers run inside macOS `sandbox-exec` or Linux `bwrap` confinement, and Layer 2 holds `Glob` and `Read` only. |
 
 ## What you wake up to
@@ -54,14 +54,14 @@ See a full sample report in [`example/2026-05-25.md`](example/2026-05-25.md). Th
 
 ## Get started
 
-Requires macOS (or Linux for the core pipeline) and the `claude` CLI (or `omp`).
+Requires macOS (or Linux for the core pipeline) and at least one supported agent CLI (`claude`, `codex`, `agy`, or `omp`).
 
 ```bash
 git clone https://github.com/STRML/autodream ~/git/autodream
 cd ~/git/autodream
 ./install.sh --dry-run                               # preview every change first
 ./install.sh                                         # install nightly launchd job, review agent, and dashboard
-./install.sh --adapters claude,omp --l2-engine omp   # optional: scan both Claude Code and OMP
+./install.sh --adapters all                          # optional: scan Claude Code, Codex, agy, and OMP
 ```
 
 Run your first night right away instead of waiting for 03:15:

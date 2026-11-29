@@ -1,0 +1,10 @@
+{
+  "name": "codex",
+  "session_roots_default": [
+    "$HOME/.codex/sessions"
+  ],
+  "session_glob": "*.jsonl",
+  "engine_bin": "codex",
+  "l1_model": "gpt-5.4-mini",
+  "l2_model": "gpt-5.4"
+}

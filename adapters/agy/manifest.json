@@ -1,0 +1,10 @@
+{
+  "name": "agy",
+  "session_roots_default": [
+    "$HOME/.gemini/antigravity-cli/brain"
+  ],
+  "session_glob": "transcript.jsonl",
+  "engine_bin": "agy",
+  "l1_model": "gemini-4-hydrogen-high",
+  "l2_model": "gemini-4-neon-high"
+}

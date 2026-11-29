@@ -172,6 +172,8 @@ probecounts=$(mktemp)
   assert_eq "$(provider_probe_url omp neuralwatt/glm-5.3-flash)" "https://api.neuralwatt.com/" "an omp neuralwatt model probes neuralwatt"
   assert_eq "$(provider_probe_url claude claude-haiku-5-5)" "https://api.anthropic.com/" "claude has no provider prefix and probes anthropic"
   assert_eq "$(provider_probe_url claude '')" "https://api.anthropic.com/" "claude with no model (the CLI default) probes anthropic"
+  assert_eq "$(provider_probe_url codex gpt-5.4-mini)" "https://api.openai.com/" "codex probes openai"
+  assert_eq "$(provider_probe_url agy gemini-4-hydrogen-high)" "https://generativelanguage.googleapis.com/" "agy probes google"
   provider_probe_url omp nosuchprovider/x >/dev/null 2>&1; assert_eq "$?" "1" "an unknown provider has no probe"
   provider_probe_url omp '' >/dev/null 2>&1; assert_eq "$?" "1" "an omp layer with no model resolved has no probe"
   provider_probe_url omp bare-model >/dev/null 2>&1; assert_eq "$?" "1" "an omp model with no provider prefix has no probe"

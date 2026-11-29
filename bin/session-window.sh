@@ -6,7 +6,7 @@ _pp="$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 # shellcheck source=/dev/null
 . "$_pp"
 
-TS_DEF='def ts: (try .timestamp catch null)
+TS_DEF='def ts: (try (.timestamp // .created_at) catch null)
   | select(type == "string")
   | try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch empty;'
 

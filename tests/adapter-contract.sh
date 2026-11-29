@@ -34,6 +34,26 @@ mk_session__fixture(){ # $1=dir $2=cwd
   printf '{"cwd":"%s","turns":2}\n' "$2" > "$f"
   printf '%s' "$f"
 }
+mk_session_codex(){
+  mkdir -p "$1/store/2026/01/02"
+  local f="$1/store/2026/01/02/rollout-2026-01-02T12-00-00-01a00000.jsonl"
+  {
+    printf '%s\n' "{\"timestamp\":\"2026-01-02T12:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"01a00000\",\"cwd\":\"$2\",\"source\":\"exec\"}}"
+    printf '%s\n' '{"timestamp":"2026-01-02T12:00:01.000Z","type":"turn_context","payload":{"model":"gpt-5.4"}}'
+    printf '%s\n' '{"timestamp":"2026-01-02T12:00:02.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}'
+    printf '%s\n' '{"timestamp":"2026-01-02T12:00:03.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}}'
+  } > "$f"
+  printf '%s' "$f"
+}
+mk_session_agy(){
+  mkdir -p "$1/brain/11111111-1111-1111-1111-111111111111/.system_generated/logs"
+  local f="$1/brain/11111111-1111-1111-1111-111111111111/.system_generated/logs/transcript.jsonl"
+  {
+    printf '%s\n' "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"created_at\":\"2026-01-02T12:00:00Z\",\"cwd\":\"$2\",\"content\":\"hi\"}"
+    printf '%s\n' '{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-01-02T12:00:05Z","model":"gemini-4-hydrogen-high","content":"hello"}'
+  } > "$f"
+  printf '%s' "$f"
+}
 
 run_contract(){ # $1=adapter name
   local name="$1"
@@ -190,6 +210,8 @@ run_contract(){ # $1=adapter name
 
 run_contract claude
 run_contract omp
+run_contract codex
+run_contract agy
 run_contract _fixture
 
 printf '\npassed: %s   failed: %s\n' "$pass" "$fail"

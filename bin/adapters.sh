@@ -136,6 +136,8 @@ adapter_l2_model() {
 provider_probe_url() {
   local name="${1:-}" model="${2:-}" provider up var v
   if [ "$name" = "claude" ]; then provider=anthropic
+  elif [ "$name" = "codex" ]; then provider=openai
+  elif [ "$name" = "agy" ]; then provider=google
   else
     case "$model" in */*) provider="${model%%/*}" ;; *) return 1 ;; esac
   fi
@@ -145,6 +147,8 @@ provider_probe_url() {
   if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
   case "$provider" in
     anthropic)  printf '%s' "https://api.anthropic.com/" ;;
+    openai)     printf '%s' "https://api.openai.com/" ;;
+    google)     printf '%s' "https://generativelanguage.googleapis.com/" ;;
     deepseek)   printf '%s' "https://api.deepseek.com/" ;;
     neuralwatt) printf '%s' "https://api.neuralwatt.com/" ;;
     zai|z-ai)   printf '%s' "https://api.z.ai/" ;;

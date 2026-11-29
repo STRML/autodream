@@ -18,7 +18,7 @@
 |---|---|
 | Layer 1, `prompts/SESSION_TRIAGE.md` | Reads one transcript, writes one findings JSON. Default model on the claude engine is `claude-haiku-5-5` at effort `high` (`deepseek/deepseek-flash` on omp) |
 | Layer 2, `prompts/PROMPT.md` | Reads every findings file, ranks by frequency and severity. No Write tool: the runner parses its stdout |
-| Adapters, `adapters/<name>/` | The only code that knows a harness. `claude` and `omp` ship, and a new harness is one directory |
+| Adapters, `adapters/<name>/` | The only code that knows a harness. `claude`, `codex`, `agy`, and `omp` ship, and a new harness is one directory |
 | State | Everything is on disk and every step is idempotent, so any date can be rebuilt |
 
 ## Features
@@ -26,6 +26,8 @@
 | Feature | What it does | Details |
 |---|---|---|
 | Every Claude config dir | Scans each `~/.claude*/projects`; asks once whether to index each | `bin/root-probe.sh`, `SESSION_ROOTS` |
+| Codex sessions | Reads `~/.codex/sessions` JSONL rollouts, filtering harness boilerplate and flagging guardian/subagent sidechains | `adapters/codex/` |
+| Antigravity (`agy`) sessions | Reads `~/.gemini/antigravity-cli/brain` transcripts and resolves workspaces from `conversation_summaries.db` | `adapters/agy/` |
 | OMP sessions | Reads the live branch of OMP's append-only session tree | `adapters/omp/` |
 | Remote hosts | One-way rsync of another machine's transcripts before the scan | [Remote hosts](#remote-hosts) |
 | Report-day window | Places a session by the timestamps inside it, not its file mtime | `bin/session-window.sh` |

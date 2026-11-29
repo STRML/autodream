@@ -8,9 +8,9 @@ Yes, to the model provider of the engine you configure: Anthropic through the `c
 
 The repo has no measured nightly total, because it scales with how many sessions you ran. One data point: a real triage run on a 250 KB slice cost $0.159 with Layer 1's replaced system prompt, against $0.215 before it (2026-10-07). Chunked triage is off by default because it multiplies calls on long sessions. `run-stats.txt` records the calls made.
 
-## Does it read Codex sessions?
+## Does it read Codex and Antigravity (`agy`) sessions?
 
-Not today. Codex is in the upstream changelog watch only. A Codex adapter would be a new directory under `adapters/`.
+Yes. Both ship as first-class adapters under `adapters/codex/` and `adapters/agy/`. Enable them with `./install.sh --adapters all` (or set `AUTODREAM_ADAPTERS=claude,codex,agy,omp` in `~/.claude/autodream/config`).
 
 ## Does it run on Linux?
 
