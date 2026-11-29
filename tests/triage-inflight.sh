@@ -7,6 +7,7 @@ REPO=$(cd "$HERE/.." && pwd)
 # shellcheck source=/dev/null
 . "$HERE/lib-tmp.sh"; suite_tmp ccinflight
 INFLIGHT="$REPO/bin/triage-inflight.sh"
+REAL_GIT=$(command -v git)
 
 pass=0; fail=0
 # shellcheck source=/dev/null
@@ -25,29 +26,45 @@ new_env(){ # prints the root; $root/work is a clone of $root/origin.git, $root/b
   cat > "$root/bin/gh" <<'STUB'
 #!/bin/bash
 [ -z "${GH_FAIL:-}" ] || exit 1
-cat "$PRS_JSON"
+head=""; state=all
+while [ $# -gt 0 ]; do
+  case "$1" in --head) head=$2; shift ;; --state) state=$2; shift ;; esac
+  shift
+done
+jq -c --arg h "$head" --arg s "$state" '[.[] | select(($h == "" or .headRefName == $h) and ($s == "all" or (.state | ascii_downcase) == $s))]' "$PRS_JSON"
 STUB
-  chmod +x "$root/bin/gh"
+  cat > "$root/bin/git" <<STUB
+#!/bin/bash
+[ -z "\${GIT_FAIL_ON:-}" ] || case " \$* " in *" \$GIT_FAIL_ON "*) exit 1 ;; esac
+exec "$REAL_GIT" "\$@"
+STUB
+  chmod +x "$root/bin/gh" "$root/bin/git"
   printf '%s' "$root"
 }
 
-inflight(){ # $1=root $2=branch, rest=keywords
+inflight(){ # $1=root $2=branch, rest=keywords; the repo is $REPO_ARG or $root/work
   local root="$1" branch="$2"; shift 2
-  PATH="$root/bin:$PATH" PRS_JSON="$root/prs.json" bash "$INFLIGHT" "$root/work" "$branch" "$@" 2>&1
+  PATH="$root/bin:$PATH" PRS_JSON="$root/prs.json" bash "$INFLIGHT" "${REPO_ARG:-$root/work}" "$branch" "$@" 2>&1
 }
 
-pr_json(){ printf '[{"number":%s,"title":"%s","state":"%s","headRefName":"%s","url":"https://example.test/pull/%s"}]' "$1" "$2" "$3" "$4" "$1"; }
+pr_json(){ # number title state branch [oid]
+  printf '[{"number":%s,"title":"%s","state":"%s","headRefName":"%s","headRefOid":"%s","isCrossRepository":false,"url":"https://example.test/pull/%s"}]' "$1" "$2" "$3" "$4" "${5:-}" "$1"
+}
+
+tip(){ git -C "$1/work" rev-parse "$2"; }
 
 commit_on_branch(){ # $1=root $2=branch: a commit that is not on main
   ( cd "$1/work" && git switch -q -c "$2" && printf '%s\n' "$2" > "f-${2//\//-}" && git add . && git commit -qm "$2" && git switch -q main ) >/dev/null 2>&1
 }
+
+branch_count(){ git -C "$1/work" branch --list "$2" | wc -l | tr -d ' '; }
 
 echo "# work in flight is reported and nothing is created"
 r=$(new_env); pr_json 7 "Walk the X Bookmarks queryId" OPEN fix/xb > "$r/prs.json"
 out=$(inflight "$r" fix/queryid-new queryid); rc=$?
 assert_eq "$rc" "1" "an open PR that names the item"
 case "$out" in pr*https://example.test/pull/7*) ok "and its URL is printed" ;; *) no "no PR row in: $out" ;; esac
-assert_eq "$(git -C "$r/work" branch --list fix/queryid-new | wc -l | tr -d ' ')" "0" "no reservation was made"
+assert_eq "$(branch_count "$r" fix/queryid-new)" "0" "no reservation was made"
 
 r=$(new_env)
 git -C "$r/work" worktree add -q --no-track -b fix/queryid-walk "$r/work/.claude/worktrees/fix-queryid" origin/main >/dev/null 2>&1
@@ -60,9 +77,13 @@ out=$(inflight "$r" fix/queryid-new queryid); rc=$?
 assert_eq "$rc" "1" "a local branch with commits not on main and no PR"
 case "$out" in branch*fix/queryid-walk*) ok "and the branch is named" ;; *) no "no branch row in: $out" ;; esac
 
-r=$(new_env); commit_on_branch "$r" fix/queryid-walk; git -C "$r/work" push -q origin fix/queryid-walk >/dev/null 2>&1; git -C "$r/work" branch -q -D fix/queryid-walk
+r=$(new_env); commit_on_branch "$r" fix/queryid-walk; git -C "$r/work" push -q origin fix/queryid-walk >/dev/null 2>&1; git -C "$r/work" branch -q -D fix/queryid-walk >/dev/null 2>&1
 out=$(inflight "$r" fix/queryid-new queryid); rc=$?
 assert_eq "$rc" "1" "a remote-only branch with commits not on main"
+
+r=$(new_env); commit_on_branch "$r" fix/queryid-walk; git -C "$r/work" push -q origin fix/queryid-walk >/dev/null 2>&1; git -C "$r/work" branch -q -f fix/queryid-walk main >/dev/null 2>&1
+out=$(inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "1" "a local branch that is an ancestor of main does not hide newer commits on the remote branch of the same name"
 
 r=$(new_env); pr_json 7 "walk" OPEN fix/xb > "$r/prs.json"
 out=$(inflight "$r" fix/queryid-new QUERYID walk); rc=$?
@@ -75,37 +96,66 @@ assert_eq "$rc" "0" "a branch already merged into main, no PR"
 case "$out" in reserved*fix/queryid-new*) ok "it reserves a worktree" ;; *) no "no reserved row in: $out" ;; esac
 if [ -d "$r/work/.claude/worktrees/fix/queryid-new" ]; then ok "and the worktree exists"; else no "the worktree directory is missing"; fi
 
-r=$(new_env); commit_on_branch "$r" fix/queryid-walk; pr_json 7 "queryid" MERGED fix/queryid-walk > "$r/prs.json"
+r=$(new_env); commit_on_branch "$r" fix/queryid-walk; pr_json 7 "queryid" MERGED fix/queryid-walk "$(tip "$r" fix/queryid-walk)" > "$r/prs.json"
 out=$(inflight "$r" fix/queryid-new queryid); rc=$?
-assert_eq "$rc" "0" "a squash-merged branch (commits not on main, PR merged)"
+assert_eq "$rc" "0" "a squash-merged branch (commits off main, PR merged at that tip)"
 
-r=$(new_env); commit_on_branch "$r" fix/queryid-walk; pr_json 7 "queryid" CLOSED fix/queryid-walk > "$r/prs.json"
+r=$(new_env); commit_on_branch "$r" fix/queryid-walk; pr_json 7 "queryid" CLOSED fix/queryid-walk "$(tip "$r" fix/queryid-walk)" > "$r/prs.json"
 out=$(inflight "$r" fix/queryid-new queryid); rc=$?
-assert_eq "$rc" "0" "a branch whose only PR was closed"
+assert_eq "$rc" "0" "a branch whose only PR was closed at that tip"
 
 r=$(new_env); git -C "$r/work" worktree add -q --no-track -b fix/queryid-walk "$r/work/.claude/worktrees/fix-queryid" origin/main >/dev/null 2>&1
-pr_json 7 "queryid" MERGED fix/queryid-walk > "$r/prs.json"
+pr_json 7 "queryid" MERGED fix/queryid-walk "$(tip "$r" fix/queryid-walk)" > "$r/prs.json"
 out=$(inflight "$r" fix/queryid-new queryid); rc=$?
-assert_eq "$rc" "0" "a leftover worktree whose branch has a merged PR"
+assert_eq "$rc" "0" "a leftover worktree whose branch has a merged PR at its tip"
+
+r=$(new_env); git -C "$r/work" worktree add -q --no-track -b fix/queryid-walk "$r/work/.claude/worktrees/fix-queryid" origin/main >/dev/null 2>&1
+pr_json 7 "queryid" MERGED fix/queryid-walk 0000000000000000000000000000000000000000 > "$r/prs.json"
+out=$(inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "1" "a new worktree on a reused branch name is not finished by an old PR at another tip"
 
 r=$(new_env); pr_json 9 "Something else entirely" OPEN fix/other > "$r/prs.json"; commit_on_branch "$r" fix/unrelated
 out=$(inflight "$r" fix/queryid-new queryid); rc=$?
 assert_eq "$rc" "0" "an open PR and a branch that name another item"
+
+r=$(new_env); commit_on_branch "$r" fix/queryid-walk; git -C "$r/work" push -q origin fix/queryid-walk >/dev/null 2>&1; git -C "$r/work" branch -q -D fix/queryid-walk >/dev/null 2>&1
+git --git-dir="$r/origin.git" branch -q -D fix/queryid-walk >/dev/null 2>&1
+out=$(inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "0" "a remote branch deleted on origin is not evidence of work"
+
+echo "# a reservation is recognised by the next session"
+r=$(new_env)
+out=$(inflight "$r" fix/walk-thing queryid walk); rc=$?
+assert_eq "$rc" "0" "the first session reserves"
+out=$(inflight "$r" fix/bookmarks-thing queryid bookmarks); rc=$?
+assert_eq "$rc" "1" "a second session sharing one keyword, with a branch name that shares none, sees it"
+REPO_ARG="$r/work/.claude/worktrees/fix/walk-thing"
+out=$(inflight "$r" fix/queryid-third queryid); rc=$?
+assert_eq "$rc" "1" "a check launched from inside the reserved linked worktree still sees it"
+unset REPO_ARG
 
 echo "# a check that could not run is not an empty result"
 r=$(new_env)
 out=$(GH_FAIL=1 inflight "$r" fix/queryid-new queryid); rc=$?
 assert_eq "$rc" "2" "gh fails"
 case "$out" in check-not-performed*) ok "it says the check was not performed" ;; *) no "no reason in: $out" ;; esac
-assert_eq "$(git -C "$r/work" branch --list fix/queryid-new | wc -l | tr -d ' ')" "0" "and nothing was reserved"
+assert_eq "$(branch_count "$r" fix/queryid-new)" "0" "and nothing was reserved"
+out=$(GIT_FAIL_ON="worktree list" inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "2" "git worktree list fails"
+out=$(GIT_FAIL_ON="for-each-ref" inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "2" "git for-each-ref fails"
+assert_eq "$(branch_count "$r" fix/queryid-new)" "0" "and still nothing was reserved"
+jq -n '[range(0;1000) | {number: ., title: "x", state: "OPEN", headRefName: "b\(.)", headRefOid: "", isCrossRepository: false, url: "u"}]' > "$r/prs.json"
+out=$(inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "2" "a PR list that fills its limit may be cut short"
 assert_eq "$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" "$r/nowhere" b k >/dev/null 2>&1; echo $?)" "2" "a directory that is not a repo"
 assert_eq "$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" "$r/work" "bad branch" k >/dev/null 2>&1; echo $?)" "2" "a branch name git rejects"
 assert_eq "$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" "$r/work" b >/dev/null 2>&1; echo $?)" "2" "missing keywords"
-
-echo "# a branch name that does not carry a keyword cannot be seen by the next session"
-r=$(new_env)
 out=$(inflight "$r" fix/unrelated-name queryid); rc=$?
-assert_eq "$rc" "2" "it is refused"
+assert_eq "$rc" "2" "a branch name that carries no keyword is refused"
+r=$(new_env); git -C "$r/work" remote remove origin >/dev/null 2>&1
+out=$(inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "2" "a repository with no origin cannot have its remote checked"
 
 echo "# two sessions on one repo cannot both reserve"
 r=$(new_env)

@@ -29,10 +29,10 @@ anything unreadable (no gh, no network, no repo, bad branch, no keyword in the b
 
 | Artifact | In flight when |
 |---|---|
-| Open PR | its branch or title names the item |
-| Worktree (not the main checkout) | its path or branch names the item, unless its branch has only merged or closed PRs. A fresh worktree with no commits counts |
-| Branch, local or origin | it names the item and has an open PR, or has no PR and is not an ancestor of the default branch |
-| Merged or closed PR, a branch whose PRs are all merged or closed, an ancestor branch with no PR | never (a squash-merged branch is finished because its PR says so, not because git says so) |
+| Open PR | its branch or title names the item (or the branch holds a reservation sharing a keyword) |
+| Worktree (not the first, main, entry of `git worktree list`) | its path or branch names the item, or its reservation shares a keyword, unless a merged or closed same-repo PR has the branch's current tip as its head. A fresh worktree with no commits counts |
+| Branch, judged per ref (`refs/heads` and `refs/remotes/origin`, each by its own tip) | it names the item and has no merged or closed same-repo PR at that tip, no open PR counts it as finished, and it is not an ancestor of the default branch |
+| A merged or closed PR at the tip, an ancestor branch with no PR | never (a squash-merged branch is finished because its PR says so, not because git says so; an old PR at another tip says nothing about a reused name) |
 | Skipped, discussed or logged decisions | not read at all |
 
 The fix branch must carry a keyword, so the next session's check sees the reservation. Group A goes away because no row uses age, a log or a name pattern beyond the keyword. Group C goes away because check and reservation happen under one kernel lock. Group B: the prompt calls the script for any decision about to execute, approved or modified-and-confirmed, against the final target, and exit 2 means ask. A decision that changes no repo skips the step.
@@ -60,10 +60,16 @@ PROMPT.md stays at main (group E).
 | 11 | gh fails | exit 2, nothing created | same |
 | 12 | Not a repo, bad branch name, no keywords, branch name without a keyword | exit 2 | same |
 | 13 | Two sessions start together | one exit 0, one exit 1 | same |
+| 13a | Second session words the item with other keywords but shares one | exit 1 (reservation keywords are recorded and matched) | same |
+| 13b | Check launched from inside a reserved linked worktree | exit 1 (main checkout is the first porcelain entry, not the caller's) | same |
+| 13c | Reused branch name, old PR closed at another tip | fresh worktree still in flight | same |
+| 13d | Local branch an ancestor of main, remote branch of the same name has newer commits | exit 1 (each ref judged by its own tip) | same |
+| 13e | Branch deleted on origin | not in flight (fetch --prune) | same |
+| 13f | git worktree list or for-each-ref fails; a PR list fills its limit; no origin | exit 2 | same |
 | 14 | Prompt copies keep the call, the exit-code meanings and the no-repo skip | all three copies and the launched prompt contain them, before the executing step | tests/review-prompt.sh, mods/autodream-band/tests/lib.test.ts |
 | 15 | Poll loop 30 x 20 s with a break | no tool_loop (row names the rule and why) | tests/run-all.sh |
 | 16 | Poll loop over 600 s of sleep, or no break | tool_loop | same row |
 
 ## Falsification
 
-Mutations of the script, each run against tests/triage-inflight.sh: no lock (concurrency row red), ancestor rule off (rows 6 red), PR-state rule off (rows 7 to 9 red), gh failure read as an empty list (row 11 red). All four went red before this plan was written.
+Mutations of the script, each run against tests/triage-inflight.sh and each turned at least one row red: no lock, no prune, PR tip comparison off, ancestor rule off, PR-list limit check off, worktree-list and for-each-ref failures read as empty, gh failure read as an empty list, stored-keyword matching off. Round 5's eight findings (different keywords, caller's worktree as main, reused branch name, truncated PR list, unchecked listings, local branch masking remote, no origin, stale remote ref) each have a row above.
