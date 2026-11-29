@@ -150,26 +150,26 @@ collect() {
   local report_date; report_date="$(report_date_of "$findings")"
 
   local active=0 expired=0 unreadable=0 notes_expired=0
-  local body; body="$(mktemp)"
-  trap 'rm -f "$body"' RETURN
+  local body snap; body="$(mktemp)"; snap="$(mktemp)"
+  trap 'rm -f "$body" "$snap"' RETURN
 
-  if [ -s "$NOTES_FILE" ] && [ ! -r "$NOTES_FILE" ]; then
+  if [ -s "$NOTES_FILE" ] && ! cp "$NOTES_FILE" "$snap" 2>/dev/null; then
     unreadable=$(( unreadable + 1 ))
     printf '## note: notes.md — UNREADABLE\n\n%s exists but could not be read, so no line note was read this run. Mention it in the Operator notes section so the user knows notes were missed.\n\n' \
       "$NOTES_FILE" >> "$body"
-  elif [ -s "$NOTES_FILE" ]; then
+  elif [ -s "$snap" ]; then
     {
       printf '## From %s\n\n' "$NOTES_FILE"
-      notes_scan text "$report_date" "$NOTES_FILE"
+      notes_scan text "$report_date" "$snap"
       printf '\n'
     } >> "$body"
-    active=$(( active + $(notes_scan active "$report_date" "$NOTES_FILE") ))
-    notes_expired=$(notes_scan expired "$report_date" "$NOTES_FILE")
+    active=$(( active + $(notes_scan active "$report_date" "$snap") ))
+    notes_expired=$(notes_scan expired "$report_date" "$snap")
     expired=$(( expired + notes_expired ))
     if [ "$notes_expired" -gt 0 ]; then
       {
         printf '## Expired in %s\n\n' "$NOTES_FILE"
-        notes_scan expired-lines "$report_date" "$NOTES_FILE"
+        notes_scan expired-lines "$report_date" "$snap"
         printf '\n'
       } >> "$body"
     fi
