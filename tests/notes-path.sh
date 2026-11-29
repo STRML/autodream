@@ -114,6 +114,16 @@ STATUS_FILE="$SANDBOX/status/notes.md"
 mkdir -p "$SANDBOX/status"
 printf -- '- [2019-11-01] (expires 2019-12-01) stale\n- [2019-11-02] stale legacy --expires 2019-12-01\n- [2019-11-03] live\n' > "$STATUS_FILE"
 STATUS_OUT="$(AUTODREAM_DIR="$SANDBOX/install1/autodream" AUTODREAM_NOTES_FILE="$STATUS_FILE" bash "$REPO/bin/vault-notes.sh" status 2>/dev/null | grep -m1 'notes file')"
+STATUS_UNREADABLE="$SANDBOX/status/unreadable.md"
+printf -- '- [2019-11-03] live\n' > "$STATUS_UNREADABLE"
+chmod 000 "$STATUS_UNREADABLE"
+STATUS_UNREADABLE_OUT="$(AUTODREAM_DIR="$SANDBOX/install1/autodream" AUTODREAM_NOTES_FILE="$STATUS_UNREADABLE" bash "$REPO/bin/vault-notes.sh" status 2>/dev/null | grep -m1 'notes file')"
+if [ -r "$STATUS_UNREADABLE" ]; then
+  ok "skipped: this user can read a mode 000 file"
+else
+  case "$STATUS_UNREADABLE_OUT" in *"(unreadable)"*) ok "status names an unreadable notes file" ;; *) nope "status names an unreadable notes file" "got: $STATUS_UNREADABLE_OUT" ;; esac
+fi
+chmod 600 "$STATUS_UNREADABLE"
 case "$STATUS_OUT" in *"(1 line notes)"*) ok "status counts only the unexpired line notes" ;; *) nope "status counts only the unexpired line notes" "got: $STATUS_OUT" ;; esac
 
 if [ -e "$SANDBOX/fakehome/.claude/autodream/notes.md" ]; then

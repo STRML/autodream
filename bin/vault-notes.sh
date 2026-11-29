@@ -92,14 +92,22 @@ notes_scan() {
         line = substr(line, 1, RSTART - 1)
         if (match(line, /^- \[[^]]*\] /)) line = substr(line, 1, RLENGTH) "(expires " until ") " substr(line, RLENGTH + 1)
       }
-      if (until != "" && until < today) { expired++; if (mode == "expired-lines") print $0; next }
-      active++
+      if (until != "" && until < today) { expired++; held = 1; if (mode == "expired-lines") print $0; next }
+      held = 0; active++
       if (mode == "text") print line
       next
     }
+    /^[ \t\r]*$/ { held = 0 }
+    held { if (mode == "expired-lines") print $0; next }
     mode == "text" { print }
     END { if (mode == "active") print active + 0; if (mode == "expired") print expired + 0 }
   ' "$3" 2>/dev/null
+}
+
+notes_status_suffix() {
+  [ -s "$NOTES_FILE" ] || { printf ' (absent/empty)'; return 0; }
+  [ -r "$NOTES_FILE" ] || { printf ' (unreadable)'; return 0; }
+  printf ' (%s line notes)' "$(notes_scan active "$TODAY" "$NOTES_FILE")"
 }
 
 tag_transcript() {
@@ -345,7 +353,7 @@ publish() {
 }
 
 status() {
-  printf 'notes file:  %s%s\n' "$NOTES_FILE" "$([ -s "$NOTES_FILE" ] && printf ' (%s line notes)' "$(notes_scan active "$TODAY" "$NOTES_FILE")" || printf ' (absent/empty)')"
+  printf 'notes file:  %s%s\n' "$NOTES_FILE" "$(notes_status_suffix)"
   printf 'focus tags:  %s%s\n' "$TAGS_FILE" "$([ -s "$TAGS_FILE" ] && printf ' (%s tagged, %s consumed)' "$(count_matches . "$TAGS_FILE")" "$(count_matches . "$TAGS_LEDGER")" || printf ' (absent/empty)')"
   if [ -z "$VAULT_DIR" ]; then
     printf 'vault:       not configured (set AUTODREAM_VAULT_DIR in %s/config)\n' "$AUTODREAM_DIR"
