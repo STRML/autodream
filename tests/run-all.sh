@@ -7542,11 +7542,12 @@ test_l1_tool_loop_exempts_a_bounded_repl_poll(){
   local l1="$REPO/prompts/SESSION_TRIAGE.md" l2="$REPO/prompts/PROMPT.md"
   local row; row=$(grep -F '| `tool_loop` |' "$l1")
   local phrase
-  for phrase in 'bounded poll loop inside one REPL script' 'many Bash `tool_use` lines sharing one timestamp' 'UUID message ids' 'no `requestId`' 'iterations x sleep' '600 s REPL script cap' 'no exit condition'; do
+  for phrase in 'bounded poll loop inside one REPL script' 'many Bash `tool_use` lines sharing one timestamp' 'UUID message ids' 'no `requestId`' 'iterations x sleep, plus the inner calls' '600 s REPL script cap' 'no exit condition'; do
     case "$row" in *"$phrase"*) ok "the tool_loop row names: $phrase" ;; *) no "the tool_loop row does not name: $phrase" ;; esac
   done
   local l2_gate; l2_gate=$(grep -F 'A purely behavioral finding' "$l2")
   case "$l2_gate" in *'bounded poll loop inside one REPL script'*) ok "PROMPT.md drops a tool_loop finding of that shape" ;; *) no "PROMPT.md does not drop a tool_loop finding of that shape" ;; esac
+  case "$l2_gate" in *'recount from the findings that remain'*) ok "and recounts the pattern without it" ;; *) no "PROMPT.md does not recount the pattern without it" ;; esac
 }
 
 test_chunking_leaves_a_transcript_that_fits_alone(){

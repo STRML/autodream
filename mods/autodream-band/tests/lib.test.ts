@@ -110,6 +110,10 @@ describe('triagePrompt', () => {
     expect(text).toContain('gh pr list --search')
     expect(text).toContain('another triage session')
     expect(text).toContain('do not dispatch a duplicate')
+    expect(text).toContain('or a modified one once you have confirmed')
+    expect(text).toContain('is not an empty result')
+    expect(text).toContain('a skipped or discussed decision is not work in flight')
+    expect(text).toContain('as your first action')
     expect(text.indexOf('git worktree list')).toBeLessThan(text.indexOf('If approved: execute it'))
   })
 
