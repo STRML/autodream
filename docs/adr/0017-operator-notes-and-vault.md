@@ -168,7 +168,7 @@ docs/adr/0017-operator-notes-and-vault.md#background-operator-notes-one-file-for
 ### Decision
 
 - `collect` writes `findings/<date>/operator-notes.md` from every surface, and `PROMPT.md` reads that one path. A new surface is a change to this script and never to the prompt.
-- The `notes.md` surface is passed through verbatim. Its `- [added] (expires DATE) text` lines are the format `PROMPT.md` already parses, and expiry filtering for them stays in the prompt.
+- The `notes.md` surface is passed through with expired lines dropped and the legacy expiry spelling rewritten (see "notes.md lines expire in the collector, in both spellings"). Its `- [added] (expires DATE) text` lines are the format `PROMPT.md` parses.
 - Every step is best-effort. A missing vault, an unreadable file or a failed move is reported in the output and never aborts the caller, because no note is worth losing a night's report over.
 
 ### Consequences
@@ -232,3 +232,20 @@ Every capture surface (the terminal-written `notes.md`, the vault inbox) is merg
 
 ### Consequences
 Do not make a capture failure fatal, and do not add a second notes path to PROMPT.md. Consuming (archive) is a separate, gated step; see `consume-gated-on-complete-dream-and-normal-date`.
+
+## notes.md lines expire in the collector, in both spellings
+
+Status: accepted · Date: 2026-11-28 · Code: `bin/autodream-note.sh`, `bin/vault-notes.sh` (`notes_scan`), `tests/notes-path.sh`, `test_notes_file_expiry_both_forms`
+
+### Context
+`autodream-note.sh` read `--expires` only as its first argument, but the documented call puts the text first: `autodream-note.sh "<text>" --expires DATE`. Agents that followed the docs wrote notes whose text ended in a literal `--expires DATE`. No reader parsed that form, so 51 of 101 notes in one `notes.md` never expired. The collector also counted every `- [` line as active and left `(expires DATE)` filtering to the model, so a well-formed expired note was counted active and sent to L2.
+
+### Decision
+- The writer takes `--expires DATE` or `--expires=DATE` anywhere in its arguments. A missing or malformed date (anything but `YYYY-MM-DD`) prints the usage line, exits 2 and writes nothing.
+- `collect` drops a `notes.md` line dated before the report date and counts it under `expired-and-dropped`, the same rule the vault inbox uses. It reads both `- [added] (expires DATE) text` and the legacy trailing `text --expires DATE`, and the leading `(expires DATE)` wins when a line has both. A live legacy line is rewritten to the first form, so the prompt still sees one format.
+- The dropped `notes.md` lines are listed under a `## Expired in <path>` block, so the prompt can still name them as safe to remove. A file whose lines are all expired is not the empty placeholder.
+- `notes.md` itself is not edited. The collector filters its copy, and the operator prunes the file.
+- `tests/notes-path.sh` runs with `HOME` pointed into its sandbox and with `AUTODREAM_DIR` and `AUTODREAM_NOTES_FILE` unset. Its sample notes (`env-routed note`, `symlink-routed note`, `seam note`) reached the real `notes.md` when the path resolver regressed under the old test.
+
+### Consequences
+A note with no leading `(expires DATE)` whose text really ends in ` --expires <date>` is read as an expiry. The date check is shape only (`YYYY-MM-DD`), so `2026-13-40` is accepted and compared as a string. The writer joins a newline in the text into a space, so a note stays one line. The lines that follow an expired note up to the next blank line go with it, so a note written across several lines expires whole. `collect` copies `notes.md` once and counts and filters that copy, so a note appended mid-run cannot make the header and the body disagree. A `notes.md` that cannot be copied is reported as unreadable, the way an unreadable vault note is, and does not stop `collect`. `status` counts through the same scan and prints `(unreadable)` for a file it cannot read.

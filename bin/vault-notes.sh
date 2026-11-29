@@ -80,6 +80,36 @@ note_body() {
   awk 'NR==1 && $0=="---" { fm=1; next } fm && $0=="---" { fm=0; next } !fm { print }' "$1" 2>/dev/null
 }
 
+notes_scan() {
+  awk -v mode="$1" -v today="$2" '
+    function date_re() { return "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" }
+    /^- \[/ {
+      line = $0; until = ""
+      if (match(line, "^- \\[[^]]*\\] \\(expires " date_re() "\\)")) {
+        until = substr(line, RSTART + RLENGTH - 11, 10)
+      } else if (match(line, " --expires " date_re() "[ \t\r]*$")) {
+        until = substr(line, RSTART + 11, 10)
+        line = substr(line, 1, RSTART - 1)
+        if (match(line, /^- \[[^]]*\] /)) line = substr(line, 1, RLENGTH) "(expires " until ") " substr(line, RLENGTH + 1)
+      }
+      if (until != "" && until < today) { expired++; held = 1; if (mode == "expired-lines") print $0; next }
+      held = 0; active++
+      if (mode == "text") print line
+      next
+    }
+    /^[ \t\r]*$/ { held = 0 }
+    held { if (mode == "expired-lines") print $0; next }
+    mode == "text" { print }
+    END { if (mode == "active") print active + 0; if (mode == "expired") print expired + 0 }
+  ' "$3" 2>/dev/null
+}
+
+notes_status_suffix() {
+  [ -s "$NOTES_FILE" ] || { printf ' (absent/empty)'; return 0; }
+  [ -r "$NOTES_FILE" ] || { printf ' (unreadable)'; return 0; }
+  printf ' (%s line notes)' "$(notes_scan active "$TODAY" "$NOTES_FILE")"
+}
+
 tag_transcript() {
   local sid="$1" roots="${SESSION_ROOTS:-${PROJECTS_DIR:-}}" d r p=""
   case "$sid" in ''|*[!A-Za-z0-9._-]*) return 0 ;; esac
@@ -127,17 +157,30 @@ collect() {
 
   local report_date; report_date="$(report_date_of "$findings")"
 
-  local active=0 expired=0 unreadable=0
-  local body; body="$(mktemp)"
-  trap 'rm -f "$body"' RETURN
+  local active=0 expired=0 unreadable=0 notes_expired=0
+  local body snap; body="$(mktemp)"; snap="$(mktemp)"
+  trap 'rm -f "$body" "$snap"' RETURN
 
-  if [ -s "$NOTES_FILE" ]; then
+  if [ -s "$NOTES_FILE" ] && ! cp "$NOTES_FILE" "$snap" 2>/dev/null; then
+    unreadable=$(( unreadable + 1 ))
+    printf '## note: notes.md — UNREADABLE\n\n%s exists but could not be read, so no line note was read this run. Mention it in the Operator notes section so the user knows notes were missed.\n\n' \
+      "$NOTES_FILE" >> "$body"
+  elif [ -s "$snap" ]; then
     {
       printf '## From %s\n\n' "$NOTES_FILE"
-      cat "$NOTES_FILE"
+      notes_scan text "$report_date" "$snap"
       printf '\n'
     } >> "$body"
-    active=$(( active + $(count_matches '^- \[' "$NOTES_FILE") ))
+    active=$(( active + $(notes_scan active "$report_date" "$snap") ))
+    notes_expired=$(notes_scan expired "$report_date" "$snap")
+    expired=$(( expired + notes_expired ))
+    if [ "$notes_expired" -gt 0 ]; then
+      {
+        printf '## Expired in %s\n\n' "$NOTES_FILE"
+        notes_scan expired-lines "$report_date" "$snap"
+        printf '\n'
+      } >> "$body"
+    fi
   fi
 
   local inbox; inbox="$(vault_subdir inbox)"
@@ -235,7 +278,7 @@ collect() {
       "$([ -n "$inbox" ] && printf ', %s' "$inbox")" \
       "$([ -s "$TAGS_FILE" ] && printf ', %s' "$TAGS_FILE")"
     printf '# active: %s   expired-and-dropped: %s   unreadable: %s   tagged: %s\n\n' "$active" "$expired" "$unreadable" "$tagged"
-    if [ "$active" -eq 0 ] && [ "$unreadable" -eq 0 ]; then
+    if [ "$active" -eq 0 ] && [ "$unreadable" -eq 0 ] && [ "$notes_expired" -eq 0 ]; then
       printf 'No active operator notes.\n'
     else
       cat "$body"
@@ -310,7 +353,7 @@ publish() {
 }
 
 status() {
-  printf 'notes file:  %s%s\n' "$NOTES_FILE" "$([ -s "$NOTES_FILE" ] && printf ' (%s line notes)' "$(count_matches '^- \[' "$NOTES_FILE")" || printf ' (absent/empty)')"
+  printf 'notes file:  %s%s\n' "$NOTES_FILE" "$(notes_status_suffix)"
   printf 'focus tags:  %s%s\n' "$TAGS_FILE" "$([ -s "$TAGS_FILE" ] && printf ' (%s tagged, %s consumed)' "$(count_matches . "$TAGS_FILE")" "$(count_matches . "$TAGS_LEDGER")" || printf ' (absent/empty)')"
   if [ -z "$VAULT_DIR" ]; then
     printf 'vault:       not configured (set AUTODREAM_VAULT_DIR in %s/config)\n' "$AUTODREAM_DIR"
