@@ -402,6 +402,94 @@ test_notes_expiry_uses_report_date(){
   rm -rf "$root"
 }
 
+test_notes_file_expiry_both_forms(){
+  echo "# operator notes: notes.md lines expire in both the (expires DATE) form and the legacy trailing --expires DATE form"
+  local root; root=$(setup_env); mk_session "$root" s1
+  {
+    printf -- '- [2019-11-01] legacy-stale note --expires 2019-12-01\n'
+    printf -- '- [2019-11-02] legacy-live note --expires 2020-06-01\n'
+    printf -- '- [2019-11-03] (expires 2019-12-01) modern-stale note\n'
+    printf -- '- [2019-11-04] (expires 2020-06-01) modern-live note\n'
+    printf -- '- [2019-11-05] plain note\n'
+  } > "$root/autodream/notes.md"
+  run_dream "$root"
+  local f; f="$(fdir "$root")/operator-notes.md"
+  local live; live=$(sed '/^## Expired in /,$d' "$f")
+  local gone; gone=$(sed -n '/^## Expired in /,$p' "$f")
+  assert_eq "$(printf '%s' "$live" | grep -c 'legacy-stale\|modern-stale')" "0" "expired notes are not among the active ones"
+  assert_eq "$(printf '%s' "$gone" | grep -c 'legacy-stale\|modern-stale')" "2" "both expired notes are listed in the Expired block for pruning"
+  assert_grep "$f" "^- \[2019-11-02\] (expires 2020-06-01) legacy-live note$" "a live legacy note is rewritten to the one format the prompt parses"
+  assert_eq "$(printf '%s' "$live" | grep -c -- '--expires')" "0" "no literal --expires reaches the model among the active notes"
+  assert_grep "$f" "modern-live note" "a live (expires DATE) note is kept"
+  assert_grep "$f" "plain note" "a note with no expiry is kept"
+  assert_grep "$f" "active: 3   expired-and-dropped: 2" "the header counts three active and two expired"
+  rm -rf "$root"
+}
+
+test_notes_file_unreadable_is_reported(){
+  echo "# operator notes: a notes.md that exists but cannot be read is reported, not fatal"
+  local root; root=$(setup_env); mk_session "$root" s1
+  printf -- '- [2019-11-05] plain note\n' > "$root/autodream/notes.md"
+  chmod 000 "$root/autodream/notes.md"
+  if [ -r "$root/autodream/notes.md" ]; then
+    ok "skipped: this user can read a mode 000 file"
+  else
+    run_dream "$root"
+    local f; f="$(fdir "$root")/operator-notes.md"
+    assert_file "$f" "operator-notes.md is still written"
+    assert_grep "$f" "notes.md — UNREADABLE" "the unreadable notes file is named"
+    assert_grep "$f" "unreadable: 1" "the header counts it as unreadable"
+  fi
+  chmod 600 "$root/autodream/notes.md"
+  rm -rf "$root"
+}
+
+test_notes_file_explicit_expiry_beats_trailing_text(){
+  echo "# operator notes: a (expires DATE) prefix wins over a trailing --expires inside the text"
+  local root; root=$(setup_env); mk_session "$root" s1
+  printf -- '- [2019-11-05] (expires 2019-12-01) investigate --expires 2030-01-01\n' > "$root/autodream/notes.md"
+  run_dream "$root"
+  local f; f="$(fdir "$root")/operator-notes.md"
+  assert_grep "$f" "active: 0   expired-and-dropped: 1" "the explicit expiry decides"
+  assert_grep "$f" "^## Expired in " "the expired line is listed for pruning"
+  rm -rf "$root"
+}
+
+test_notes_file_all_expired_still_lists_them(){
+  echo "# operator notes: a notes.md of only expired lines still tells the model what to prune"
+  local root; root=$(setup_env); mk_session "$root" s1
+  printf -- '- [2019-11-05] (expires 2019-12-01) old thing\n' > "$root/autodream/notes.md"
+  run_dream "$root"
+  local f; f="$(fdir "$root")/operator-notes.md"
+  assert_nogrep "$f" "No active operator notes" "the file is not the empty placeholder"
+  assert_grep "$f" "old thing" "the expired line is present for the prune list"
+  rm -rf "$root"
+}
+
+test_notes_file_crlf_legacy_expiry(){
+  echo "# operator notes: a CRLF notes.md still expires a legacy trailing --expires line"
+  local root; root=$(setup_env); mk_session "$root" s1
+  printf -- '- [2019-11-05] crlf-stale note --expires 2019-12-01\r\n- [2019-11-06] crlf-live note\r\n' > "$root/autodream/notes.md"
+  run_dream "$root"
+  local f; f="$(fdir "$root")/operator-notes.md"
+  assert_grep "$f" "active: 1   expired-and-dropped: 1" "the CRLF legacy line is expired"
+  rm -rf "$root"
+}
+
+test_notes_file_expired_continuation_lines_go_with_their_note(){
+  echo "# operator notes: the continuation lines of an expired note are dropped with it and listed with it"
+  local root; root=$(setup_env); mk_session "$root" s1
+  printf -- '- [2019-11-05] (expires 2019-12-01) old-head\nold-tail instruction\n\n- [2019-11-06] live-head\nlive-tail\n' > "$root/autodream/notes.md"
+  run_dream "$root"
+  local f; f="$(fdir "$root")/operator-notes.md"
+  local live; live=$(sed '/^## Expired in /,$d' "$f")
+  local gone; gone=$(sed -n '/^## Expired in /,$p' "$f")
+  assert_eq "$(printf '%s' "$live" | grep -c 'old-tail')" "0" "the expired note's continuation is not among the active notes"
+  assert_eq "$(printf '%s' "$gone" | grep -c 'old-tail')" "1" "it is listed with its note for pruning"
+  assert_eq "$(printf '%s' "$live" | grep -c 'live-tail')" "1" "a live note keeps its continuation"
+  rm -rf "$root"
+}
+
 focus_at(){ # $1=local day $2=local time — the UTC taggedAt the mod would write for that LOCAL moment
   TZ=UTC pdate_fmt_epoch "$(pdate_epoch "$1 $2:00")" +%Y-%m-%dT%H:%M:%S.000Z
 }
@@ -4882,6 +4970,12 @@ _run test_notes_header_only_file_does_not_abort
 _run test_notes_icloud_placeholder_is_counted
 _run test_notes_placeholder_and_real_file_counted_once
 _run test_notes_expiry_uses_report_date
+_run test_notes_file_expiry_both_forms
+_run test_notes_file_unreadable_is_reported
+_run test_notes_file_crlf_legacy_expiry
+_run test_notes_file_expired_continuation_lines_go_with_their_note
+_run test_notes_file_explicit_expiry_beats_trailing_text
+_run test_notes_file_all_expired_still_lists_them
 _run test_focus_tag_reaches_the_report_and_is_consumed
 _run test_focus_tag_is_held_for_its_day
 _run test_focus_tag_day_is_the_local_day
