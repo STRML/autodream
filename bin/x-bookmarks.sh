@@ -159,14 +159,60 @@ write_curl_configs() {
   )
 }
 
-extract_qid() { grep -oE 'queryId:"[^"]+",operationName:"Bookmarks"' "$1" 2>/dev/null | head -1 | sed 's/queryId:"//; s/",operationName.*//'; }
+QUOTE='["'\''`]'
+object_own_text() {
+  awk 'NR > 1 { depth++; own[depth] = "" }
+       { n = split($0, part, "}")
+         for (i = 1; i <= n; i++) {
+           own[depth] = own[depth] "," part[i]
+           if (i < n) { print own[depth]; own[depth] = ""; if (depth > 0) depth-- }
+         } }
+       END { for (; depth >= 0; depth--) print own[depth] }'
+}
+extract_qid() {
+  tr '\n' ' ' < "$1" 2>/dev/null | tr '{' '\n' | object_own_text \
+    | grep -E ",${QUOTE}?operationName${QUOTE}?:${QUOTE}Bookmarks${QUOTE}(,|$)" \
+    | sed -nE "s/.*,${QUOTE}?queryId${QUOTE}?:${QUOTE}([A-Za-z0-9_-]+)${QUOTE}.*/\1/p" | head -1
+}
+
+BOOKMARKS_CHUNK_NAME='([^"]*~)?bundle\.Bookmarks(~[^"]*)?'
+bookmarks_chunk_ids() {
+  grep -oE "(^|[^0-9])[0-9]+:\"${BOOKMARKS_CHUNK_NAME}\"" "$1" 2>/dev/null \
+    | sed -E 's/^[^0-9]*//; s/:.*//' | awk '!seen[$0]++'
+}
+chunk_map_value() { grep -oE "(^|[^0-9])$2:\"$3\"" "$1" 2>/dev/null | sed -E 's/^[^"]*"//; s/"$//'; }
+
+bookmarks_chunk_urls() {
+  local html="$1" pairs="$TMP/chunk-pairs" id name hash sfx
+  : > "$pairs"
+  for id in $(bookmarks_chunk_ids "$html"); do
+    name=$(chunk_map_value "$html" "$id" "$BOOKMARKS_CHUNK_NAME" | head -1)
+    hash=$(chunk_map_value "$html" "$id" '[a-f0-9]{7,64}' | tail -1)
+    [ -n "$name" ] && [ -n "$hash" ] && printf '%s %s\n' "$name" "$hash" >> "$pairs"
+  done
+  for sfx in a "" b c d e f 0 1 2 3 4 5 6 7 8 9; do
+    while read -r name hash; do
+      printf 'https://abs.twimg.com/responsive-web/client-web/%s.%s%s.js\n' "$name" "$hash" "$sfx"
+    done < "$pairs"
+  done
+}
+
+login_redirect() {
+  case "$1" in *"/i/jf/onboarding"*|*"/i/flow/login"*|*"x.com/login"*) return 0 ;; esac
+  return 1
+}
 
 detect_query_id() {
-  local html="$TMP/bookmarks.html"
-  curl_x --config "$COOKIE_CFG" \
-         -o "$html" -w '%{http_code}' "https://x.com/i/bookmarks" > "$TMP/code" 2>/dev/null
-  local code; code=$(cat "$TMP/code" 2>/dev/null)
-  [ -s "$html" ] || { fail "could not load x.com/i/bookmarks (HTTP ${code:-none})"; return 1; }
+  local html="$TMP/bookmarks.html" w code location
+  w=$(curl_x --config "$COOKIE_CFG" -o "$html" -w '%{http_code} %{redirect_url}' "https://x.com/i/bookmarks" 2>/dev/null) \
+    || { fail "could not load x.com/i/bookmarks (the download did not finish)"; return 1; }
+  code=${w%% *}
+  case "$w" in *" "*) location=${w#* } ;; *) location="" ;; esac
+  if login_redirect "$location"; then
+    fail "X redirected x.com/i/bookmarks to its login flow: the auth_token/ct0 cookies are expired or invalid. $REAUTH_HINT"
+    return 1
+  fi
+  [ "$code" = 200 ] && [ -s "$html" ] || { fail "could not load x.com/i/bookmarks (HTTP ${code:-none})"; return 1; }
   if grep -q -e 'LoginForm' -e '/i/flow/login' "$html" 2>/dev/null; then
     fail "X returned its login page — the auth_token/ct0 cookies are expired or invalid. $REAUTH_HINT"
     return 1
@@ -176,31 +222,32 @@ detect_query_id() {
   local cands="$TMP/cands"; : > "$cands"
   grep -oE 'https://abs\.twimg\.com/responsive-web/client-web/[A-Za-z0-9._~-]+\.js' "$html" 2>/dev/null \
     | grep -E 'main\.|bundle\.Bookmarks' | awk '!seen[$0]++' | head -n "$PAGE_URL_CAP" >> "$cands"
+  bookmarks_chunk_urls "$html" >> "$cands"
 
-  local chunk_id name hash
-  chunk_id=$(grep -oE '[0-9]+:"(shared~bundle\.BookmarkFolders~bundle\.Bookmarks|bundle\.Bookmarks)"' "$html" 2>/dev/null | head -1 | cut -d: -f1)
-  if [ -n "$chunk_id" ]; then
-    name=$(grep -oE "${chunk_id}:\"[^\"]+\"" "$html" 2>/dev/null | head -1 | sed 's/^[0-9]*:"//; s/"$//')
-    hash=$(grep -oE "${chunk_id}:\"[a-f0-9]{7,64}\"" "$html" 2>/dev/null | tail -1 | sed 's/^[0-9]*:"//; s/"$//')
-    if [ -n "$name" ] && [ -n "$hash" ]; then
-      local sfx
-      for sfx in "${hash}a" "$hash" "${hash}b" "${hash}c" "${hash}d" "${hash}e" "${hash}f" \
-                 "${hash}0" "${hash}1" "${hash}2" "${hash}3" "${hash}4" \
-                 "${hash}5" "${hash}6" "${hash}7" "${hash}8" "${hash}9"; do
-        printf 'https://abs.twimg.com/responsive-web/client-web/%s.%s.js\n' "$name" "$sfx" >> "$cands"
-      done
-    fi
-  fi
-
-  local url qid
+  local url qid status tried=0 unanswered=0
   while IFS= read -r url; do
     [ -n "$url" ] || continue
-    curl_x -H 'referer: https://x.com/' -o "$TMP/chunk.js" "$url" >/dev/null 2>&1 || continue
-    qid=$(extract_qid "$TMP/chunk.js")
-    if [ -n "$qid" ]; then printf '%s' "$qid"; return 0; fi
+    tried=$(( tried + 1 ))
+    status=$(curl_x -H 'referer: https://x.com/' -o "$TMP/chunk.js" -w '%{http_code}' "$url" 2>/dev/null) || status=none
+    case "$status" in
+      200) qid=$(extract_qid "$TMP/chunk.js")
+           if [ -n "$qid" ]; then printf '%s' "$qid"; return 0; fi ;;
+      404) : ;;
+      *)   unanswered=$(( unanswered + 1 ))
+           [ "$unanswered" -lt 3 ] || break ;;
+    esac
   done < <(awk '!seen[$0]++' "$cands")
 
-  fail "could not find the Bookmarks queryId in any X JS bundle (X changed its bundle layout; see the grounding note in this script)"
+  if [ "$unanswered" -gt 0 ]; then
+    fail "$unanswered of X's JS bundles did not download (an HTTP error or the network), so a layout change cannot be told from a CDN failure"
+    return 1
+  fi
+  printf 'layout_changed' > "$QID_SOURCE_FILE"
+  if [ "$tried" -eq 0 ]; then
+    fail "X changed its page layout: x.com/i/bookmarks loaded but names no Bookmarks JS bundle (a layout change, not a network failure; see docs/adr/0019-x-bookmarks.md)"
+  else
+    fail "X changed its page layout: x.com/i/bookmarks loaded and its JS bundles answered, but none of the $tried holds the Bookmarks queryId (a layout change, not a network failure; see docs/adr/0019-x-bookmarks.md)"
+  fi
   return 1
 }
 
@@ -213,7 +260,10 @@ get_query_id() {
     fi
   fi
   local qid
-  if ! qid=$(detect_query_id); then printf 'failed' > "$QID_SOURCE_FILE"; return 1; fi
+  if ! qid=$(detect_query_id); then
+    [ "$(qid_source)" = layout_changed ] || printf 'failed' > "$QID_SOURCE_FILE"
+    return 1
+  fi
   printf 'fresh' > "$QID_SOURCE_FILE"
   mkdir -p "$STATE_DIR" && printf '%s' "$qid" > "$QID_CACHE"
   printf '%s' "$qid"
@@ -643,6 +693,7 @@ collect_bookmarks() {
   if ! run_fetch; then
     local note reason; reason=$(fail_reason)
     note="this run could not reach X ($reason). The bookmarks below were captured earlier and are still unread."
+    [ "$(qid_source)" != layout_changed ] || note="X changed its page layout, so this run could not find the Bookmarks query ($reason). The bookmarks below were captured earlier and are still unread."
     local state_ok=0; merge_state || state_ok=1
     [ "$state_ok" -eq 0 ] || note="$note It also could not update $SEEN."
     if ! emit_unread "$out" "$manifest" "$note"; then
