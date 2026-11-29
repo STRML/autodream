@@ -207,7 +207,7 @@ test_prompt_checks_for_work_in_flight_before_executing(){
     && ok "the in-flight check comes before the step that executes" || no "the in-flight check comes before the step that executes (check=$check_line exec=$exec_line)"
   local copy
   for copy in skills/autodream/SKILL.md mods/autodream-band/hooks/lib.ts; do
-    for phrase in 'git branch -a' 'git worktree list' 'gh pr list --search' 'another triage session'; do
+    for phrase in 'git branch -a' 'git worktree list' 'gh pr list --search' 'another triage session' 'do not dispatch a duplicate'; do
       grep -Fq "$phrase" "$REPO/$copy" && ok "$copy names: $phrase" || no "$copy does not name: $phrase"
     done
   done
