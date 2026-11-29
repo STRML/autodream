@@ -58,7 +58,13 @@ _rf=$(find_file report-format.sh) || { log "ERROR: report-format.sh not found be
 # shellcheck source=/dev/null
 . "$_rf"
 
-CONFIG_FILE="${AUTODREAM_CONFIG:-$AUTODREAM_DIR/config}"
+if _cfg_lib=$(find_file lib-config.sh); then
+  # shellcheck source=/dev/null
+  . "$_cfg_lib"
+  CONFIG_FILE=$(resolve_autodream_config "$AUTODREAM_DIR")
+else
+  CONFIG_FILE="${AUTODREAM_CONFIG:-$AUTODREAM_DIR/config}"
+fi
 if [ -f "$CONFIG_FILE" ]; then
   # shellcheck disable=SC1090
   if _cfg_err=$( (set -a; set -u; . "$CONFIG_FILE") 2>&1 >/dev/null ); then

@@ -12,7 +12,15 @@ _src="${BASH_SOURCE[0]}"; _lib="$(dirname "$_src")/lib-install-dir.sh"
 . "$_lib"
 resolve_install_dir "$_src" vault-notes.sh
 
-AUTODREAM_CONFIG="${AUTODREAM_CONFIG:-$AUTODREAM_DIR/config}"
+_cfg_lib="$(dirname "$_src")/lib-config.sh"
+[ -r "$_cfg_lib" ] || _cfg_lib="$(dirname "$(readlink "$_src" 2>/dev/null || echo "$_src")")/lib-config.sh"
+if [ -r "$_cfg_lib" ]; then
+  # shellcheck source=/dev/null
+  . "$_cfg_lib"
+  AUTODREAM_CONFIG=$(resolve_autodream_config "$AUTODREAM_DIR")
+else
+  AUTODREAM_CONFIG="${AUTODREAM_CONFIG:-$AUTODREAM_DIR/config}"
+fi
 if [ -f "$AUTODREAM_CONFIG" ]; then
   _env_snapshot=$(export -p)
   set +u

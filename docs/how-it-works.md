@@ -73,7 +73,7 @@ The nightly run links sessions into `~/.claude/autodream/threads.jsonl`. An open
 
 ## Configuration
 
-Put settings in `~/.claude/autodream/config` as plain `KEY=value` bash (see [`example/config.example`](../example/config.example)). An exported environment variable wins over the file. The full list is in [`docs/run-knobs.md`](run-knobs.md).
+Put settings in `~/.autodream/config` as plain `KEY=value` bash (see [`example/config.example`](../example/config.example)). Any legacy `~/.claude/autodream/config` is automatically 3-way merged into `~/.autodream/config` and removed on first run. An exported environment variable wins over the file. The full list is in [`docs/run-knobs.md`](run-knobs.md).
 
 | Variable | Default | Effect |
 |---|---|---|

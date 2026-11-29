@@ -156,6 +156,9 @@ link "$REPO_DIR/bin/lib-project.sh"           "$TARGET/lib-project.sh"
 link "$REPO_DIR/bin/lib-flock.sh"             "$TARGET/lib-flock.sh"
 link "$REPO_DIR/bin/lib-path-state.sh"         "$TARGET/lib-path-state.sh"
 link "$REPO_DIR/bin/lib-install-dir.sh"       "$TARGET/lib-install-dir.sh"
+link "$REPO_DIR/bin/lib-config.sh"            "$TARGET/lib-config.sh"
+link "$REPO_DIR/bin/migrate-config.py"        "$TARGET/migrate-config.py"
+link "$REPO_DIR/example/config.example"       "$TARGET/config.example"
 link "$REPO_DIR/bin/adapters.sh"              "$TARGET/adapters.sh"
 link "$REPO_DIR/bin/preflight.sh"             "$TARGET/preflight.sh"
 link "$REPO_DIR/bin/report-format.sh"          "$TARGET/report-format.sh"
@@ -189,10 +192,14 @@ chmod +x "$REPO_DIR/bin/"*.sh
 chmod +x "$REPO_DIR/adapters/"*/adapter.sh 2>/dev/null || true
 fi
 
+# shellcheck source=/dev/null
+. "$REPO_DIR/bin/lib-config.sh"
+CONFIG=$(resolve_autodream_config "$TARGET" "$DRY")
+
 if [ "$DRY" = 1 ]; then
-  dry "root-probe --default-index, then rewrite the managed SESSION_ROOTS section of $TARGET/config"
+  dry "root-probe --default-index, then rewrite the managed SESSION_ROOTS section of $CONFIG"
 elif [ -x "$TARGET/root-probe.sh" ]; then
-  CONFIG="$TARGET/config"
+  mkdir -p "$(dirname "$CONFIG")"
   if [ -t 1 ]; then
     AUTODREAM_DIR="$TARGET" "$TARGET/root-probe.sh" --ask
   else
@@ -216,7 +223,6 @@ AUTODREAM_DIR="$TARGET" "$REPO_DIR/bin/make-notifier.sh" || true
 fi
 
 if [ -n "$ADAPTERS_ARG" ] || [ -n "$L2_ENGINE_ARG" ]; then
-  CONFIG="$TARGET/config"
   if [ -f "$CONFIG" ]; then
     [ -n "$ADAPTERS_ARG" ] || ADAPTERS_ARG=$(sed -n 's/^AUTODREAM_ADAPTERS=//p' "$CONFIG" | tail -n 1)
     [ -n "$L2_ENGINE_ARG" ] || L2_ENGINE_ARG=$(sed -n 's/^AUTODREAM_L2_ENGINE=//p' "$CONFIG" | tail -n 1)
@@ -224,6 +230,7 @@ if [ -n "$ADAPTERS_ARG" ] || [ -n "$L2_ENGINE_ARG" ]; then
   if [ "$DRY" = 1 ]; then
     dry "write to $CONFIG: ${ADAPTERS_ARG:+AUTODREAM_ADAPTERS=$ADAPTERS_ARG }${L2_ENGINE_ARG:+AUTODREAM_L2_ENGINE=$L2_ENGINE_ARG}"
   else
+    mkdir -p "$(dirname "$CONFIG")"
     touch "$CONFIG"
     awk '
       /^# adapters \(managed by install.sh\)/{skip=1; next}
@@ -417,8 +424,10 @@ ephemeral_dir() {
 }
 
 cfg_get() {
-  [ -f "$TARGET/config" ] || return 0
-  AUTODREAM_DIR="$TARGET" bash -c 'unset "$2"; . "$1" >/dev/null 2>&1; v="$2"; printf "%s" "${!v:-}"' _ "$TARGET/config" "$1"
+  local c="${CONFIG:-$TARGET/config}"
+  [ -f "$c" ] || [ ! -f "$TARGET/config" ] || c="$TARGET/config"
+  [ -f "$c" ] || return 0
+  AUTODREAM_DIR="$TARGET" bash -c 'unset "$2"; . "$1" >/dev/null 2>&1; v="$2"; printf "%s" "${!v:-}"' _ "$c" "$1"
 }
 
 config_bin_dir() {

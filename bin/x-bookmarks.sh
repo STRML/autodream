@@ -37,7 +37,15 @@ _pp="$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 
 AUTODREAM_DIR="${AUTODREAM_DIR:-$HOME/.claude/autodream}"
 
-AUTODREAM_CONFIG="${AUTODREAM_CONFIG:-$AUTODREAM_DIR/config}"
+_cfg_lib="$(dirname "${BASH_SOURCE[0]}")/lib-config.sh"
+[ -r "$_cfg_lib" ] || _cfg_lib="$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/lib-config.sh"
+if [ -r "$_cfg_lib" ]; then
+  # shellcheck source=/dev/null
+  . "$_cfg_lib"
+  AUTODREAM_CONFIG=$(resolve_autodream_config "$AUTODREAM_DIR")
+else
+  AUTODREAM_CONFIG="${AUTODREAM_CONFIG:-$AUTODREAM_DIR/config}"
+fi
 if [ -f "$AUTODREAM_CONFIG" ]; then
   _env_snapshot=$(export -p)
   set +u

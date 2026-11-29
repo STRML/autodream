@@ -37,7 +37,9 @@ _lib() {
 resolve_install_dir "${BASH_SOURCE[0]}" pending-triage.sh
 
 __env_dreams="${DREAMS_DIR:-}"; __env_days="${AUTODREAM_PENDING_DAYS:-}"
-CONFIG_FILE="${AUTODREAM_CONFIG:-$AUTODREAM_DIR/config}"
+# shellcheck source=/dev/null
+. "$(_lib lib-config.sh)"
+CONFIG_FILE=$(resolve_autodream_config "$AUTODREAM_DIR")
 set +u
 # shellcheck disable=SC1090
 [ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"

@@ -10,7 +10,7 @@ The repo has no measured nightly total, because it scales with how many sessions
 
 ## Does it read Codex and Antigravity (`agy`) sessions?
 
-Yes. Both ship as first-class adapters under `adapters/codex/` and `adapters/agy/`. Enable them with `./install.sh --adapters all` (or set `AUTODREAM_ADAPTERS=claude,codex,agy,omp` in `~/.claude/autodream/config`).
+Yes. Both ship as first-class adapters under `adapters/codex/` and `adapters/agy/`. Enable them with `./install.sh --adapters all` (or set `AUTODREAM_ADAPTERS=claude,codex,agy,omp` in `~/.autodream/config`).
 
 ## Does it run on Linux?
 

@@ -49,7 +49,8 @@ source_sibling report-format.sh
 __env_dreams="${DREAMS_DIR:-}"; __env_claude="${CLAUDE_BIN:-}"
 __env_surface="${AUTODREAM_TRIAGE_SURFACE:-}"; __env_cmux="${CMUX_BIN:-}"
 __env_focus="${AUTODREAM_TRIAGE_FOCUS:-}"; __env_model="${AUTODREAM_REVIEW_MODEL:-}"
-CONFIG_FILE="${AUTODREAM_CONFIG:-$AUTODREAM_DIR/config}"
+source_sibling lib-config.sh
+CONFIG_FILE=$(resolve_autodream_config "$AUTODREAM_DIR")
 # shellcheck disable=SC1090
 [ -f "$CONFIG_FILE" ] && . "$CONFIG_FILE"
 [ -n "$__env_dreams" ] && DREAMS_DIR="$__env_dreams"

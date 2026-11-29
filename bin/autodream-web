@@ -16,7 +16,9 @@ _code=$(cd "$(dirname "$_real")" && pwd)
 resolve_install_dir "$_src"
 export AUTODREAM_DIR
 _web_port_was_set=${AUTODREAM_WEB_PORT+x}
-_config="${AUTODREAM_CONFIG:-$AUTODREAM_DIR/config}"
+# shellcheck source=bin/lib-config.sh
+. "$_code/lib-config.sh"
+_config=$(resolve_autodream_config "$AUTODREAM_DIR")
 if [ -f "$_config" ]; then
   _environment=$(export -p)
   set +u

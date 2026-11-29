@@ -23,7 +23,15 @@ THREADS_FLOCK_LIB="$THREADS_LIB_DIR/lib-flock.sh"
 # shellcheck source=/dev/null
 . "$THREADS_FLOCK_LIB" || exit 1
 
-CONFIG_FILE=${AUTODREAM_CONFIG:-$AUTODREAM_DIR/config}
+THREADS_CFG_LIB="$THREADS_LIB_DIR/lib-config.sh"
+[ -r "$THREADS_CFG_LIB" ] || THREADS_CFG_LIB="$(dirname "$(readlink "$THREADS_SRC" 2>/dev/null || echo "$THREADS_SRC")")/lib-config.sh"
+if [ -r "$THREADS_CFG_LIB" ]; then
+  # shellcheck source=/dev/null
+  . "$THREADS_CFG_LIB"
+  CONFIG_FILE=$(resolve_autodream_config "$AUTODREAM_DIR")
+else
+  CONFIG_FILE=${AUTODREAM_CONFIG:-$AUTODREAM_DIR/config}
+fi
 if [ -f "$CONFIG_FILE" ]; then
   THREADS_INSTALL_DIR=$AUTODREAM_DIR
   THREADS_ENV_SNAPSHOT=$(export -p)
