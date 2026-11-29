@@ -85,14 +85,14 @@ notes_scan() {
     function date_re() { return "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" }
     /^- \[/ {
       line = $0; until = ""
-      if (match(line, " --expires " date_re() "[ \t]*$")) {
+      if (match(line, "^- \\[[^]]*\\] \\(expires " date_re() "\\)")) {
+        until = substr(line, RSTART + RLENGTH - 11, 10)
+      } else if (match(line, " --expires " date_re() "[ \t]*$")) {
         until = substr(line, RSTART + 11, 10)
         line = substr(line, 1, RSTART - 1)
         if (match(line, /^- \[[^]]*\] /)) line = substr(line, 1, RLENGTH) "(expires " until ") " substr(line, RLENGTH + 1)
-      } else if (match(line, "^- \\[[^]]*\\] \\(expires " date_re() "\\)")) {
-        until = substr(line, RSTART + RLENGTH - 11, 10)
       }
-      if (until != "" && until < today) { expired++; next }
+      if (until != "" && until < today) { expired++; if (mode == "expired-lines") print $0; next }
       active++
       if (mode == "text") print line
       next
@@ -149,7 +149,7 @@ collect() {
 
   local report_date; report_date="$(report_date_of "$findings")"
 
-  local active=0 expired=0 unreadable=0
+  local active=0 expired=0 unreadable=0 notes_expired=0
   local body; body="$(mktemp)"
   trap 'rm -f "$body"' RETURN
 
@@ -164,7 +164,15 @@ collect() {
       printf '\n'
     } >> "$body"
     active=$(( active + $(notes_scan active "$report_date" "$NOTES_FILE") ))
-    expired=$(( expired + $(notes_scan expired "$report_date" "$NOTES_FILE") ))
+    notes_expired=$(notes_scan expired "$report_date" "$NOTES_FILE")
+    expired=$(( expired + notes_expired ))
+    if [ "$notes_expired" -gt 0 ]; then
+      {
+        printf '## Expired in %s\n\n' "$NOTES_FILE"
+        notes_scan expired-lines "$report_date" "$NOTES_FILE"
+        printf '\n'
+      } >> "$body"
+    fi
   fi
 
   local inbox; inbox="$(vault_subdir inbox)"
@@ -262,7 +270,7 @@ collect() {
       "$([ -n "$inbox" ] && printf ', %s' "$inbox")" \
       "$([ -s "$TAGS_FILE" ] && printf ', %s' "$TAGS_FILE")"
     printf '# active: %s   expired-and-dropped: %s   unreadable: %s   tagged: %s\n\n' "$active" "$expired" "$unreadable" "$tagged"
-    if [ "$active" -eq 0 ] && [ "$unreadable" -eq 0 ]; then
+    if [ "$active" -eq 0 ] && [ "$unreadable" -eq 0 ] && [ "$notes_expired" -eq 0 ]; then
       printf 'No active operator notes.\n'
     else
       cat "$body"

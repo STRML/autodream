@@ -242,7 +242,8 @@ Status: accepted · Date: 2026-11-28 · Code: `bin/autodream-note.sh`, `bin/vaul
 
 ### Decision
 - The writer takes `--expires DATE` anywhere in its arguments. A missing or malformed date (anything but `YYYY-MM-DD`) prints the usage line, exits 2 and writes nothing.
-- `collect` drops a `notes.md` line dated before the report date and counts it under `expired-and-dropped`, the same rule the vault inbox uses. It reads both `- [added] (expires DATE) text` and the legacy trailing `text --expires DATE`. A live legacy line is rewritten to the first form, so the prompt still sees one format.
+- `collect` drops a `notes.md` line dated before the report date and counts it under `expired-and-dropped`, the same rule the vault inbox uses. It reads both `- [added] (expires DATE) text` and the legacy trailing `text --expires DATE`, and the leading `(expires DATE)` wins when a line has both. A live legacy line is rewritten to the first form, so the prompt still sees one format.
+- The dropped `notes.md` lines are listed under a `## Expired in <path>` block, so the prompt can still name them as safe to remove. A file whose lines are all expired is not the empty placeholder.
 - `notes.md` itself is not edited. The collector filters its copy, and the operator prunes the file.
 - `tests/notes-path.sh` runs with `HOME` pointed into its sandbox and with `AUTODREAM_DIR` and `AUTODREAM_NOTES_FILE` unset. Its sample notes (`env-routed note`, `symlink-routed note`, `seam note`) reached the real `notes.md` when the path resolver regressed under the old test.
 
