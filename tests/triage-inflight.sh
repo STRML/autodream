@@ -134,6 +134,49 @@ out=$(inflight "$r" fix/queryid-third queryid); rc=$?
 assert_eq "$rc" "1" "a check launched from inside the reserved linked worktree still sees it"
 unset REPO_ARG
 
+echo "# a reservation with other words is shown to the session, which judges it"
+r=$(new_env)
+out=$(inflight "$r" fix/walk queryid walk); rc=$?
+assert_eq "$rc" "0" "the first session reserves"
+out=$(inflight "$r" fix/bookmarks bookmarks crawler); rc=$?
+assert_eq "$rc" "3" "a second session sharing no keyword is shown the other reservation"
+case "$out" in other*fix/walk*queryid\ walk*) ok "with its branch and its keywords" ;; *) no "no other row in: $out" ;; esac
+assert_eq "$(branch_count "$r" fix/bookmarks)" "0" "and nothing was reserved"
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+assert_eq "$rc" "0" "--proceed reserves after the session judged the other reservation to be a different item"
+r=$(new_env)
+out=$(inflight "$r" fix/walk queryid walk); rc=$?
+git -C "$r/work" worktree remove --force "$r/work/.claude/worktrees/fix/walk" >/dev/null 2>&1
+out=$(inflight "$r" fix/bookmarks bookmarks crawler); rc=$?
+assert_eq "$rc" "0" "a reservation whose worktree was removed shows nothing"
+
+echo "# a reused branch name that starts at the tip of an old PR is still a fresh reservation"
+r=$(new_env)
+old=$(tip "$r" main)
+pr_json 7 "queryid" CLOSED fix/queryid-walk "$old" > "$r/prs.json"
+out=$(inflight "$r" fix/queryid-walk queryid); rc=$?
+assert_eq "$rc" "0" "the first session reserves although an old closed PR has the default tip as its head"
+out=$(inflight "$r" fix/queryid-other queryid); rc=$?
+assert_eq "$rc" "1" "and the second session sees that reservation instead of treating the old PR as finishing it"
+
+echo "# branch names that differ only by _ and / do not share a reservation file"
+r=$(new_env)
+out=$(inflight "$r" fix/walk_thing/x walk_thing queryid); rc=$?
+assert_eq "$rc" "0" "the first session reserves"
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed "$r/work" fix/walk/thing_x thing_x bookmarks 2>&1); rc=$?
+assert_eq "$rc" "0" "a second branch whose old file name would have been the same reserves too"
+assert_eq "$(ls "$r/work/.git/triage-reservations" | wc -l | tr -d ' ')" "2" "each keeps its own reservation file"
+out=$(inflight "$r" fix/queryid-third queryid); rc=$?
+assert_eq "$rc" "1" "so a later session still finds the first through its recorded keywords"
+
+echo "# a reservation that cannot be read is not a non-match"
+r=$(new_env)
+out=$(inflight "$r" fix/walk-x walk queryid); rc=$?
+chmod 000 "$r/work/.git/triage-reservations/fix_swalk-x"
+out=$(inflight "$r" fix/bookmarks-y bookmarks queryid); rc=$?
+chmod 644 "$r/work/.git/triage-reservations/fix_swalk-x"
+assert_eq "$rc" "2" "an unreadable reservation exits 2"
+
 echo "# a check that could not run is not an empty result"
 r=$(new_env)
 out=$(GH_FAIL=1 inflight "$r" fix/queryid-new queryid); rc=$?

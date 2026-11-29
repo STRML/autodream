@@ -65,6 +65,10 @@ PROMPT.md stays at main (group E).
 | 13c | Reused branch name, old PR closed at another tip | fresh worktree still in flight | same |
 | 13d | Local branch an ancestor of main, remote branch of the same name has newer commits | exit 1 (each ref judged by its own tip) | same |
 | 13e | Branch deleted on origin | not in flight (fetch --prune) | same |
+| 13g | Second session shares no keyword with an active reservation | exit 3 prints it; the session judges; `--proceed` reserves | same |
+| 13h | Old closed PR whose head is the default tip, fresh reservation of the same name | still in flight (PRs at the reservation's recorded base never finish it) | same |
+| 13i | Branch names differing only by _ and / | separate reservation files | same |
+| 13j | Reservation file unreadable | exit 2 | same |
 | 13f | git worktree list or for-each-ref fails; a PR list fills its limit; no origin | exit 2 | same |
 | 14 | Prompt copies keep the call, the exit-code meanings and the no-repo skip | all three copies and the launched prompt contain them, before the executing step | tests/review-prompt.sh, mods/autodream-band/tests/lib.test.ts |
 | 15 | Poll loop 30 x 20 s with a break | no tool_loop (row names the rule and why) | tests/run-all.sh |
