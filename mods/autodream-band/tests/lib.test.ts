@@ -105,19 +105,8 @@ describe('triagePrompt', () => {
   })
 
   test('checks for work already in flight before executing an approved decision', async () => {
-    expect(text).toContain('git branch -a')
-    expect(text).toContain('git worktree list')
-    expect(text).toContain('gh pr list --search')
-    expect(text).toContain('another triage session')
-    expect(text).toContain('do not dispatch a duplicate')
-    expect(text).toContain('or a modified one once you have confirmed')
-    expect(text).toContain('is not an empty result')
-    expect(text).toContain('a branch with no commits yet counts')
-    expect(text).toContain('mkdir "$(git rev-parse --git-common-dir)/triage-claim"')
-    expect(text).toContain('rmdir')
-    expect(text).toContain('are not work in flight')
-    expect(text).toContain('as your first action')
-    expect(text.indexOf('git worktree list')).toBeLessThan(text.indexOf('If approved: execute it'))
+    for (const phrase of ['triage-inflight.sh', 'git branch -a', 'git worktree list', 'gh pr list', 'another triage session', 'do not dispatch a duplicate', 'the fix branch name must carry a keyword', 'check was not performed', 'changes no repo skips this step', 'reserve the fix']) expect(text).toContain(phrase)
+    expect(text.indexOf('triage-inflight.sh')).toBeLessThan(text.indexOf('If approved: execute it'))
   })
 
   test('keeps review.sh\'s guardrail: global files need per-edit approval', async () => {

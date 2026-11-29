@@ -197,17 +197,18 @@ test_prompt_checks_for_work_in_flight_before_executing(){
   run_review "$root" --force 2020-01-02
   system_prompt "$root" > "$root/sp"
   local phrase
-  for phrase in 'git branch -a' 'git worktree list' 'gh pr list --search' 'another triage session' 'do not dispatch a duplicate' 'or a modified one once you have confirmed' 'is not an empty result' 'are not work in flight' 'a branch with no commits yet counts' 'triage-claim' 'rmdir' 'as your first action'; do
+  for phrase in 'triage-inflight.sh' 'git branch -a' 'git worktree list' 'gh pr list' 'another triage session' 'do not dispatch a duplicate' 'the fix branch name must carry a keyword' 'check was not performed' 'changes no repo skips this step' 'reserve the fix'; do
     assert_grep "$root/sp" "$phrase" "the prompt names: $phrase"
   done
+  assert_grep "$root/sp" 'AUTODREAM_DIR:-\$HOME/.claude/autodream}/triage-inflight.sh' "the script path reaches the session as text for its own shell to expand"
   local check_line exec_line
-  check_line=$(grep -n 'git worktree list' "$root/sp" | head -1 | cut -d: -f1)
+  check_line=$(grep -n 'triage-inflight.sh' "$root/sp" | head -1 | cut -d: -f1)
   exec_line=$(grep -n '^[0-9]*\. If approved' "$root/sp" | head -1 | cut -d: -f1)
   [ -n "$check_line" ] && [ -n "$exec_line" ] && [ "$check_line" -lt "$exec_line" ] \
     && ok "the in-flight check comes before the step that executes" || no "the in-flight check comes before the step that executes (check=$check_line exec=$exec_line)"
   local copy
   for copy in skills/autodream/SKILL.md mods/autodream-band/hooks/lib.ts; do
-    for phrase in 'git branch -a' 'git worktree list' 'gh pr list --search' 'another triage session' 'do not dispatch a duplicate' 'or a modified one once you have confirmed' 'is not an empty result' 'are not work in flight' 'a branch with no commits yet counts' 'triage-claim' 'rmdir' 'as your first action'; do
+    for phrase in 'triage-inflight.sh' 'git branch -a' 'git worktree list' 'gh pr list' 'another triage session' 'do not dispatch a duplicate' 'the fix branch name must carry a keyword' 'check was not performed' 'changes no repo skips this step' 'reserve the fix'; do
       grep -Fq "$phrase" "$REPO/$copy" && ok "$copy names: $phrase" || no "$copy does not name: $phrase"
     done
   done

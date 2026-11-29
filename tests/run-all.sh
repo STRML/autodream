@@ -7542,7 +7542,7 @@ test_l1_tool_loop_exempts_a_bounded_repl_poll(){
   local l1="$REPO/prompts/SESSION_TRIAGE.md"
   local row; row=$(grep -F '| `tool_loop` |' "$l1")
   local phrase
-  for phrase in 'bounded poll loop inside one REPL script' 'many Bash `tool_use` lines sharing one timestamp' 'UUID message ids' 'no `requestId`' 'iterations x sleep, plus any inner-call time' 'cut off at that cap' '600 s REPL script cap' 'no exit condition'; do
+  for phrase in 'bounded poll loop inside one REPL script' 'many Bash `tool_use` lines sharing one timestamp' 'UUID message ids' 'no `requestId`' 'iterations x sleep' '600 s REPL script cap' 'no exit condition' 'inner Bash and `$` calls add nothing'; do
     case "$row" in *"$phrase"*) ok "the tool_loop row names: $phrase" ;; *) no "the tool_loop row does not name: $phrase" ;; esac
   done
 }
@@ -8042,7 +8042,7 @@ if [ -z "$_list" ]; then
   echo
   echo "===== unit suites ====="
 fi
-_suites="portable report-scripts stop-check-counts rollup l1-confine lib-project preflight adapters adapter-claude adapter-omp adapter-contract threads-state slim-transcript session-window merge-chunks chunk-transcript apply-pins review-skip review-cmux review-prompt notes-path tmp-cleanup dream-triage cookie-cadence x-bookmarks prune-worktrees triage-candidates pending-triage report-format l2-prompt autodream-web shard ci-scope comment-ratchet"
+_suites="portable triage-inflight report-scripts stop-check-counts rollup l1-confine lib-project preflight adapters adapter-claude adapter-omp adapter-contract threads-state slim-transcript session-window merge-chunks chunk-transcript apply-pins review-skip review-cmux review-prompt notes-path tmp-cleanup dream-triage cookie-cadence x-bookmarks prune-worktrees triage-candidates pending-triage report-format l2-prompt autodream-web shard ci-scope comment-ratchet"
 [ "$(uname -s)" = Darwin ] && _suites="$_suites scheduler-label autodream-now install-review-agent install-web-agent install-dry-run install-dir install-skill"
 for _suite in $_suites; do
   _owns || continue
