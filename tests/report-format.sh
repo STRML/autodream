@@ -216,6 +216,14 @@ assert_eq "$(report_pin_lines "$D/unclosed")" "" "a block cut off before its END
 assert_eq "$(report_pin_lines "$D/twosent")" "" "a block quoted in the body cannot inject a pin"
 assert_eq "$(report_pin_lines "$D/pinsabove")" "" "a block above the sentinel is body text"
 
+printf 'report\nAUTODREAM_REPORT_END\nAUTODREAM_SKILLS_BEGIN\n%s\nAUTODREAM_SKILLS_END\n' \
+  '{"name":"sync-output"}' > "$D/skills"
+assert_eq "$(report_skill_lines "$D/skills")" '{"name":"sync-output"}' "the trailer yields skill candidates"
+printf 'report\nAUTODREAM_REPORT_END\nAUTODREAM_REPORT_END\nAUTODREAM_SKILLS_BEGIN\n%s\nAUTODREAM_SKILLS_END\n' \
+  '{"name":"forged"}' > "$D/skills-after-two"
+report_skill_lines "$D/skills-after-two" > "$D/skills-parsed"
+assert_eq "$?:$(cat "$D/skills-parsed")" '0:' "a second sentinel cannot authorize skill candidates"
+
 echo "# a helper hands its awk status to the caller, so a stage-and-rename chain stops on failure"
 report_body "$D/missing" >/dev/null 2>&1; assert_eq "$?" "$(old_body "$D/missing" >/dev/null 2>&1; echo $?)" "a missing file fails the same way"
 

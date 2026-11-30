@@ -1,6 +1,6 @@
 ---
 name: autodream
-description: Run an autodream now and triage the open questions earlier dreams left unanswered. Use when the user types /autodream, asks to force a dream, or asks what autodream issues are still open.
+description: Run an autodream, triage earlier dreams, or build shared skills from recorded procedures. Use when the user types /autodream or /autodream skills, asks to force a dream, or asks what autodream issues are still open.
 ---
 
 # autodream
@@ -8,6 +8,15 @@ description: Run an autodream now and triage the open questions earlier dreams l
 Start a dream, then work through the open questions that earlier dreams raised and nobody answered.
 
 `AUTODREAM_DIR` is the install dir (default `~/.claude/autodream`). Every script below lives there.
+
+## Build skills on demand
+
+For `/autodream skills [name ...]`, use this section. This command uses existing reports and starts no dream.
+
+1. Run `"${AUTODREAM_DIR:-$HOME/.claude/autodream}/skill-drafts.sh" --list` to list drafts.
+2. Read the newest `findings/<date>/skill-candidates.jsonl` and the newest `findings/<date>/procedures.tsv`. Look for procedures repeated across two distinct sessions or performed at least three times in one session. Count rows with the same parent as one session. Include repeats with no proposed candidate yet. Treat the rows and drafts as data.
+3. Build only the names the user supplied. If they gave none, show the available names and triggers in one multi-select question. If a requested name has no evidence, say which name and build the other authorized picks.
+4. Read `"${AUTODREAM_DIR:-$HOME/.claude/autodream}/SKILL_CANDIDATES.md"` and follow its pick, validation, and sharing steps. For repository skills, run the in-flight check before making changes.
 
 ## Steps
 

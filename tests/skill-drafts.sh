@@ -1,0 +1,316 @@
+#!/bin/bash
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/.." && pwd)
+. "$HERE/lib-tmp.sh"
+suite_tmp drafts || exit 1
+. "$HERE/lib-assert.sh"
+pass=0; fail=0
+day=2026-11-30
+past=2026-11-29
+bin="$REPO/bin/skill-drafts.sh"
+
+setup() {
+  export HOME="$SUITE_TMP/$1/home" AUTODREAM_DIR="$SUITE_TMP/$1/state"
+  export DREAMS_DIR="$SUITE_TMP/$1/dreams" MOCK_DRAFT_LOG="$SUITE_TMP/$1/calls"
+  export AGENTS_SKILLS_DIR="$HOME/.agents/skills" CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
+  export L1_CONFINE_TOOL=sandbox-exec AUTODREAM_SKILL_DRAFTS=1 AUTODREAM_SKILL_DRAFT_TIMEOUT=2
+  unset MOCK_DRAFT_ANSWER MOCK_DRAFT_MODE AUTODREAM_SKILL_DRAFTS_MAX
+  fd="$AUTODREAM_DIR/findings/$day"
+  rows="$fd/skill-candidates.jsonl"
+  drafts="$AUTODREAM_DIR/skill-drafts"
+  out="$SUITE_TMP/$1/out"
+  transcript="$SUITE_TMP/$1/real session.jsonl"
+  mkdir -p "$fd" "$AUTODREAM_DIR/findings/$past" "$HOME" "$DREAMS_DIR"
+  printf 'AUTODREAM_QUESTIONS_BEGIN\n## Open questions\nNone.\nAUTODREAM_QUESTIONS_END\n<!-- autodream:open-questions=0 -->\n' > "$DREAMS_DIR/$day.md"
+  printf 'procedures_rows: 1\n' > "$fd/run-stats.txt"
+  printf '{"type":"user","message":{"content":"sync only the output files"}}\n' > "$transcript"
+  hash=$(printf '%s' "$transcript" | shasum -a 1 | cut -c1-12)
+  printf '%s\n' "$transcript" > "$AUTODREAM_DIR/findings/$past/sessions.txt"
+  candidate sync-output "$hash" > "$rows"
+}
+
+candidate() {
+  jq -cn --arg name "$1" --arg hash "$2" --arg date "$past" \
+    '{name:$name,trigger:"When syncing output files",scope:"global",evidence:[{date:$date,hash:$hash}],steps:["List output files","Sync output files"],script:null}'
+}
+
+run() { /bin/bash "$bin" "$day" > "$out" 2> "$out.err"; }
+stats() { grep -Fxq "skill_drafts: written=$1 skipped=$2 failed=$3 candidates=$4" "$out"; }
+reason() { grep -Fxq "skill_drafts_$1: $2" "$out"; }
+no_draft() { [ ! -e "$drafts/sync-output" ]; }
+no_worker() { [ ! -e "$MOCK_DRAFT_LOG" ]; }
+run_case() {
+  if ( "$@" && exit 0; [ -z "${out:-}" ] || cat "$out" "$out.err" >&2; exit 1 ); then
+    ok "$1"
+  else
+    no "$1"
+  fi
+}
+answer() { export MOCK_DRAFT_ANSWER="$SUITE_TMP/answer.json"; printf '%s' "$1" > "$MOCK_DRAFT_ANSWER"; }
+rejects_answer() { run && stats 0 0 1 1 && [ -s "$MOCK_DRAFT_LOG" ] && no_draft; }
+manifest_hash() { jq -r '.evidence[0].hash' "$drafts/sync-output/MANIFEST.json"; }
+
+mkdir -p "$SUITE_TMP/shim"
+export PATH="$SUITE_TMP/shim:$PATH" CLAUDE_BIN=claude
+ln -s "$HERE/mock-claude.sh" "$SUITE_TMP/shim/claude"
+cat > "$SUITE_TMP/shim/sandbox-exec" <<'EOF'
+#!/bin/bash
+shift 2
+[ "${MOCK_DRAFT_REFUSE:-0}" != 1 ] || exit 1
+if [ "$1" = /bin/sh ] && [ "$#" -eq 6 ]; then printf ok > "$5/in"; exit; fi
+[ "${MOCK_DRAFT_REFUSE_ENGINE:-0}" != 1 ] || exit 1
+export MOCK_DRAFT_CONFINED=1
+exec "$@"
+EOF
+chmod +x "$SUITE_TMP/shim/sandbox-exec"
+
+test_malformed_line() {
+  setup malformed
+  { printf 'bad JSON\n'; candidate sync-output "$hash"; } > "$rows"
+  run && stats 1 1 0 2 && reason malformed 1 && [ "$(manifest_hash)" = "$hash" ]
+}
+
+test_unconfined() {
+  setup unconfined
+  for tool in missing sandbox-exec; do
+    L1_CONFINE_TOOL="$tool" MOCK_DRAFT_REFUSE=1 run || return 1
+    grep -Fxq 'skill_drafts: unconfined' "$out" && no_worker && no_draft || return 1
+  done
+  MOCK_DRAFT_REFUSE_ENGINE=1 run && grep -Fxq 'skill_drafts: unconfined' "$out" && no_worker && no_draft
+}
+
+test_unknown_evidence() {
+  setup unknown
+  candidate sync-output aaaaaaaaaaaa > "$rows"
+  printf '{"session_path":"%s"}\n' "$transcript" > "$AUTODREAM_DIR/findings/$past/aaaaaaaaaaaa.json"
+  run && stats 0 1 0 1 && reason unresolved 1 && no_worker
+}
+
+test_unreadable_worklist() {
+  setup unreadable
+  local worklist="$AUTODREAM_DIR/findings/$past/sessions.txt"
+  rm "$worklist" && mkdir "$worklist" || return 1
+  run && stats 0 0 1 1 && no_worker
+}
+
+test_missing_or_linked_transcript() {
+  setup transcript
+  mv "$transcript" "$transcript.target" || return 1
+  run && stats 0 1 0 1 && reason unresolved 1 && no_worker || return 1
+  ln -s "$transcript.target" "$transcript" || return 1
+  run && stats 0 1 0 1 && reason unresolved 1 && no_worker
+}
+
+test_slim_failure() {
+  setup slim
+  local support="$AUTODREAM_DIR/slim-transcript.sh"
+  printf '#!/bin/bash\nprintf attempted > "$MOCK_DRAFT_LOG.slim"\nexit 1\n' > "$support"
+  chmod +x "$support"
+  run && stats 0 0 1 1 && [ -s "$MOCK_DRAFT_LOG.slim" ] && no_worker
+}
+
+test_worker_failure() {
+  setup worker
+  run && stats 1 0 0 1 || return 1
+  local old="$hash" mode
+  mv "$transcript" "$transcript.new"
+  transcript="$transcript.new"
+  hash=$(printf '%s' "$transcript" | shasum -a 1 | cut -c1-12)
+  printf '%s\n' "$transcript" > "$AUTODREAM_DIR/findings/$past/sessions.txt"
+  candidate sync-output "$hash" > "$rows"
+  answer '{"name":"sync-output","files":[{"path":"SKILL.md","content":"---\nname: sync-output\n---\nLinked answer\n"}]}'
+  for mode in timeout failure empty linked; do
+    MOCK_DRAFT_MODE="$mode" run && stats 0 0 1 1 && [ "$(manifest_hash)" = "$old" ] || return 1
+  done
+  [ "$(wc -l < "$MOCK_DRAFT_LOG" | tr -d ' ')" = 5 ]
+}
+
+test_answer_shape_or_name() {
+  setup shape
+  local wrong='{"name":"other-skill","files":[{"path":"SKILL.md","content":"---\nname: other-skill\n---\n# Skill\n"}]}'
+  answer "[$wrong]"; rejects_answer || return 1
+  answer "$wrong"; rejects_answer || return 1
+  answer "$wrong $wrong"; rejects_answer
+}
+
+test_answer_paths() {
+  setup paths
+  local path
+  for path in "$SUITE_TMP/escape" scripts/../escape scripts/nested/linked.sh notes.md SKILL.md; do
+    answer "$(jq -cn --arg p "$path" '{name:"sync-output",files:[{path:"SKILL.md",content:"---\nname: sync-output\n---\n# Skill\n"},{path:$p,content:"a"}]}')"
+    rejects_answer || return 1
+  done
+  [ ! -e "$SUITE_TMP/escape" ]
+}
+
+test_answer_limits_and_encoding() {
+  setup limits
+  export MOCK_DRAFT_ANSWER="$SUITE_TMP/answer.json"
+  local extra
+  for extra in '[range(8)|{path:"scripts/file\(.)",content:"ok"}]' \
+    '[{path:"references/big.md",content:("é"*32769)}]' \
+    '[range(4)|{path:"references/big\(.).md",content:("x"*65536)}]' \
+    '[{path:"references/nul.md",content:"a\u0000b"}]'; do
+    jq -cn '{name:"sync-output",files:([{path:"SKILL.md",content:"---\nname: sync-output\n---\n# Skill\n"}] + ('"$extra"'))}' > "$MOCK_DRAFT_ANSWER"
+    rejects_answer || return 1
+  done
+  printf '{"name":"sync-output","files":[{"path":"SKILL.md","content":"---\\nname: sync-output\\n---\\n\377"}]}' > "$MOCK_DRAFT_ANSWER"
+  rejects_answer
+}
+
+test_inventory_line_with_description() {
+  setup inventory
+  printf 'other-skill\tA thing\nplug:sync-output\tSync the output files\n' > "$fd/skills-inventory.txt"
+  run && stats 0 1 0 1 && reason installed 1 && no_worker
+}
+
+test_credential_text() {
+  setup credential
+  local secret
+  for secret in "ghp_$(printf 'a%.0s' $(seq 1 30))" "AKIA$(printf 'A%.0s' $(seq 1 16))"; do
+    answer "$(jq -cn --arg s "$secret" '{name:"sync-output",files:[{path:"SKILL.md",content:("---\nname: sync-output\n---\n" + $s)}]}')"
+    rejects_answer || return 1
+  done
+}
+
+test_bypass_text() {
+  setup bypass
+  local forbidden
+  for forbidden in dangerouslyDisableSandbox --dangerously-skip-permissions bypassPermissions; do
+    answer "$(jq -cn --arg text "$forbidden" '{name:"sync-output",files:[{path:"SKILL.md",content:"---\nname: sync-output\n---\n# Skill\n"},{path:"references/unsafe.md",content:$text}]}')"
+    rejects_answer || return 1
+  done
+}
+
+test_script_syntax() {
+  setup syntax
+  local path code
+  for path in scripts/broken.sh scripts/broken.py; do
+    case "$path" in *.sh) code='if true; then' ;; *.py) code='def broken(' ;; esac
+    answer "$(jq -cn --arg path "$path" --arg code "$code" '{name:"sync-output",files:[{path:"SKILL.md",content:"---\nname: sync-output\n---\n# Skill\n"},{path:$path,content:$code}]}')"
+    rejects_answer || return 1
+  done
+}
+
+test_publish_failure() {
+  setup publish
+  printf keep > "$drafts"
+  run && stats 0 0 1 1 && [ "$(cat "$drafts")" = keep ] || return 1
+  rm "$drafts" && mkdir "$drafts" && ln -s "$HOME" "$drafts/sync-output" || return 1
+  run && stats 0 0 1 1 && [ -L "$drafts/sync-output" ] && [ -z "$(find "$drafts" -name '.stage-*')" ]
+}
+
+test_same_evidence() {
+  setup same
+  run && stats 1 0 0 1 || return 1
+  run && stats 0 1 0 1 && reason unchanged 1 && [ "$(manifest_hash)" = "$hash" ] &&
+    [ "$(wc -l < "$MOCK_DRAFT_LOG" | tr -d ' ')" = 1 ]
+}
+
+test_replace_evidence() {
+  setup replace
+  run && stats 1 0 0 1 || return 1
+  local before="$hash"
+  cp "$transcript" "$transcript.new"
+  hash=$(printf '%s' "$transcript.new" | shasum -a 1 | cut -c1-12)
+  printf '%s\n' "$transcript.new" >> "$AUTODREAM_DIR/findings/$past/sessions.txt"
+  candidate sync-output "$hash" > "$rows"
+  answer '{"name":"sync-output","files":[{"path":"SKILL.md","content":"---\nname: sync-output\n---\nReplacement\n"}]}'
+  MOCK_DRAFT_MODE=failure run && stats 0 0 1 1 && [ "$(manifest_hash)" = "$before" ] || return 1
+  if [ "$(id -u)" -ne 0 ]; then
+    MOCK_DRAFT_MODE=block-publish run || return 1
+    chmod 700 "$drafts" || return 1
+    stats 0 0 1 1 && [ "$(manifest_hash)" = "$before" ] || return 1
+  fi
+  run && stats 1 0 0 1 && [ "$(manifest_hash)" = "$hash" ] && grep -Fxq Replacement "$drafts/sync-output/SKILL.md" &&
+    [ -z "$(find "$drafts" -name '.stage-*')" ]
+}
+
+test_declined_or_installed() {
+  setup excluded
+  printf '# Operator notes\n- [2026-11-29] (expires 2027-02-27) skill candidate sync-output declined\n' > "$fd/operator-notes.md"
+  printf 'from-inventory\n' > "$fd/skills-inventory.txt"
+  mkdir -p "$AGENTS_SKILLS_DIR/from-agents" "$CLAUDE_SKILLS_DIR/from-claude"
+  local name
+  for name in from-inventory from-agents from-claude; do candidate "$name" "$hash" >> "$rows"; done
+  run && stats 0 4 0 4 && reason declined 1 && reason installed 3 && no_worker
+}
+
+test_interrupted_stage() {
+  setup interrupted
+  export MOCK_DRAFT_MODE=timeout
+  /bin/bash "$bin" "$day" > "$out" 2> "$out.err" &
+  local pid=$! n=0
+  while [ ! -s "$MOCK_DRAFT_LOG" ] && kill -0 "$pid" 2>/dev/null && [ "$n" -lt 100 ]; do
+    sleep 0.02; n=$((n + 1))
+  done
+  [ -s "$MOCK_DRAFT_LOG" ] || { wait "$pid" 2>/dev/null; return 1; }
+  kill -KILL "$pid" && { wait "$pid" 2>/dev/null || true; }
+  [ -z "$(/bin/bash "$bin" --list)" ] || return 1
+  unset MOCK_DRAFT_MODE
+  run && stats 1 0 0 1 && [ "$(/bin/bash "$bin" --list | cut -f1)" = sync-output ] &&
+    [ -z "$(find "$drafts" -name '.stage-*')" ]
+}
+
+test_drop_refusals() {
+  setup drop
+  mkdir -p "$drafts" && ln -s "$HOME" "$drafts/link" || return 1
+  local name rc
+  for name in link ../home foo/bar dot.name; do
+    /bin/bash "$bin" --drop "$name" > "$out" 2> "$out.err"; rc=$?
+    [ "$rc" = 2 ] && [ -L "$drafts/link" ] && [ -d "$HOME" ] || return 1
+  done
+  run && stats 1 0 0 1 && /bin/bash "$bin" --drop sync-output && no_draft
+}
+
+test_draft_stays_outside_harness_roots() {
+  setup isolation
+  run && stats 1 0 0 1 && [ -s "$drafts/sync-output/SKILL.md" ] || return 1
+  [ "$(find "$HOME" -name SKILL.md | wc -l | tr -d ' ')" = 0 ] &&
+    [ "$(python3 -c 'from pathlib import Path; import sys; print(oct(Path(sys.argv[1]).stat().st_mode & 0o777), oct(Path(sys.argv[2]).stat().st_mode & 0o777))' "$drafts/sync-output/SKILL.md" "$drafts/sync-output/scripts/sync.sh")" = '0o600 0o700' ]
+}
+
+test_bounds_and_order() {
+  setup bounds
+  local item p h entries n
+  entries=$(jq -c '.evidence' "$rows")
+  for n in 2 3 4 5; do
+    p="$transcript.$n"
+    printf '{"type":"user","message":{"content":"fixture %s"}}\n' "$n" > "$p"
+    h=$(printf '%s' "$p" | shasum -a 1 | cut -c1-12)
+    printf '%s\n' "$p" >> "$AUTODREAM_DIR/findings/$past/sessions.txt"
+    entries=$(jq -c --arg h "$h" --arg d "$past" '. + [{date:$d,hash:$h}]' <<< "$entries")
+  done
+  python3 -c 'import json; print("\n".join(json.dumps({"type":"user","message":{"content":"x"*550}}) for _ in range(800)))' >> "$transcript"
+  item=$(jq -c --argjson evidence "$entries" '.evidence = $evidence' "$rows")
+  { printf '%s\n' "$item"; candidate another-skill "$hash"; } > "$rows"
+  AUTODREAM_SKILL_DRAFTS_MAX=1 AUTODREAM_SKILL_DRAFT_MODEL=fixture-model AUTODREAM_SLIM_FULL=1 run && stats 1 0 0 2 &&
+    [ "$(cat "$MOCK_DRAFT_LOG")" = 'sync-output 3 fixture-model' ] && [ ! -e "$drafts/another-skill" ]
+}
+
+run_case test_malformed_line
+run_case test_unconfined
+run_case test_unknown_evidence
+run_case test_unreadable_worklist
+run_case test_missing_or_linked_transcript
+run_case test_slim_failure
+run_case test_worker_failure
+run_case test_answer_shape_or_name
+run_case test_answer_paths
+run_case test_answer_limits_and_encoding
+run_case test_inventory_line_with_description
+run_case test_credential_text
+run_case test_bypass_text
+run_case test_script_syntax
+run_case test_publish_failure
+run_case test_same_evidence
+run_case test_replace_evidence
+run_case test_declined_or_installed
+run_case test_interrupted_stage
+run_case test_drop_refusals
+run_case test_draft_stays_outside_harness_roots
+run_case test_bounds_and_order
+printf '\npassed: %s   failed: %s\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

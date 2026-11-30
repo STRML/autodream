@@ -90,6 +90,7 @@ Each record merges the decisions of one area, one section per decision, plus a `
 | Operator notes and the vault inbox | [ADR 0017](docs/adr/0017-operator-notes-and-vault.md) |
 | Focus tags and the `mods/autodream-focus` mod, OMP and Codex writers | [ADR 0018](docs/adr/0018-focus-tags.md) |
 | Shared skill candidates from repeated procedures | [ADR 0051](docs/adr/0051-skill-candidates.md) |
+| Nightly skill drafts and on-demand builds | [ADR 0052](docs/adr/0052-skill-drafts.md) |
 | X bookmarks, including the browser path (#166) | [ADR 0019](docs/adr/0019-x-bookmarks.md) |
 | Open questions that never get answered (`question-streaks.sh`) | [ADR 0020](docs/adr/0020-question-streaks.md) |
 | Dropped threads | [ADR 0021](docs/adr/0021-dropped-threads.md) |

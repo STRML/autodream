@@ -2312,6 +2312,75 @@ write_procedures() {
     | sed -n 's/^\([a-z_]*\)=\([0-9]*\)$/procedures_\1: \2/p' >> "$FINDINGS_DIR/run-stats.txt"
 }
 
+skill_draft_status() {
+  printf 'skill_drafts: %s\n' "$1" >> "$FINDINGS_DIR/run-stats.txt"
+}
+
+snapshot_skill_session_ledgers() {
+  local offset day file digest
+  for offset in $(seq 0 13); do
+    day=$(pdate_shift "$TARGET_DATE" "-$offset" d) || continue
+    file="$AUTODREAM_DIR/findings/$day/sessions.txt"
+    [ -f "$file" ] && [ ! -L "$file" ] && [ ! -L "${file%/*}" ] || continue
+    digest=$(shasum -a 256 < "$file") || continue
+    printf '%s\t%s\n' "$day" "${digest%% *}"
+  done
+}
+
+retire_skill_candidates() {
+  local file="$FINDINGS_DIR/skill-candidates.jsonl" stale
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  [ ! -d "$file" ] || [ -L "$file" ] || return 1
+  stale=$(mktemp "$file.stale-XXXXXX") || return 1
+  if mv -f "$file" "$stale"; then return 0; fi
+  rm -f "$stale"
+  return 1
+}
+
+stage_skill_candidates() {
+  local file="$FINDINGS_DIR/skill-candidates.jsonl" tmp
+  [ ! -e "$file" ] && [ ! -L "$file" ] || return 1
+  tmp=$(mktemp "$file.tmp-XXXXXX") || return 1
+  if report_skill_lines "$L2_STDOUT" > "$tmp"; then
+    if [ -s "$tmp" ]; then
+      if mv -f "$tmp" "$file"; then return 0; fi
+    else
+      rm -f "$tmp"
+      return 0
+    fi
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+run_skill_drafts() {
+  local helper out
+  if [ "$1" != 1 ] || ! report_complete; then
+    skill_draft_status 'no report'
+  elif [ "$SKILL_CANDIDATES_SAFE" != 1 ] || { [ -n "${2:-}" ] && ! stage_skill_candidates; }; then
+    log "WARNING: could not publish skill-candidates.jsonl; skipping skill drafts"
+    skill_draft_status failed
+  elif grep -q '^procedures: ' "$FINDINGS_DIR/run-stats.txt"; then
+    skill_draft_status unmeasured
+  elif [ "${AUTODREAM_SKILL_DRAFTS:-1}" = 0 ]; then
+    skill_draft_status off
+  else
+    helper="${AUTODREAM_SKILL_DRAFTS_BIN-$(find_lib skill-drafts.sh)}"
+    if [ ! -r "$helper" ]; then
+      log "WARNING: skill-drafts.sh not found; skipping skill drafts"
+      skill_draft_status 'helper missing'
+    elif out=$(AUTODREAM_DIR="$AUTODREAM_DIR" DREAMS_DIR="$DREAMS_DIR" CLAUDE_BIN="$CLAUDE_BIN" \
+      AUTODREAM_SKILL_SESSION_LEDGERS="$SKILL_SESSION_LEDGERS" \
+      /bin/bash "$helper" "$TARGET_DATE" 2>>"$RUN_LOG") && [[ "$out" == skill_drafts* ]]; then
+      log "$out"
+      printf '%s\n' "$out" >> "$FINDINGS_DIR/run-stats.txt"
+    else
+      log "WARNING: skill-drafts.sh failed; continuing with the report"
+      skill_draft_status failed
+    fi
+  fi
+}
+
 L1_CONFINED=no
 L1_CONFINE_USING=none
 L1_CONFINE_REASON="not_reached"
@@ -3203,6 +3272,12 @@ run_body() {
     write_run_outcome noop
     return 0
   fi
+  SKILL_CANDIDATES_SAFE=1
+  SKILL_SESSION_LEDGERS=""
+  if ! retire_skill_candidates; then
+    log "WARNING: could not move an earlier skill-candidates.jsonl aside"
+    SKILL_CANDIDATES_SAFE=0
+  fi
   if [ -s "$REPORT_PATH" ] && [ "${AUTODREAM_FORCE:-0}" != "1" ]; then
     log "report at $REPORT_PATH lacks the open-questions marker; treating $TARGET_DATE as unfinished and rebuilding it"
   fi
@@ -3421,11 +3496,16 @@ EOF
         || log "question-streaks returned non-zero (continuing)"
     fi
     if [ "$STUB_WRITTEN" -eq 0 ] && report_complete; then
+      run_skill_drafts 1
       write_run_outcome delivered
     else
       log "WARNING: the stub report for $TARGET_DATE could not be written (exit $STUB_WRITTEN); not reporting it as delivered"
     fi
     return 0
+  fi
+
+  if [ "${AUTODREAM_SKILL_DRAFTS:-1}" != 0 ]; then
+    SKILL_SESSION_LEDGERS=$(snapshot_skill_session_ledgers)
   fi
 
   compute_session_stats
@@ -3923,6 +4003,7 @@ PY
     log "a later run will retry the $MISSING session(s) still missing; findings so far are kept"
     printf 'network_down_seconds_l2: 0\n' >> "$FINDINGS_DIR/run-stats.txt"
     printf 'network_deferred_l2: no\n' >> "$FINDINGS_DIR/run-stats.txt"
+    skill_draft_status 'no report'
     clean_work_bucket
     return 1
   fi
@@ -3961,6 +4042,10 @@ PY
   resolve_l2_command
 
   move_stale_report_aside
+  if ! retire_skill_candidates; then
+    log "WARNING: could not clear skill-candidates.jsonl before L2"
+    SKILL_CANDIDATES_SAFE=0
+  fi
 
   L2_ATTEMPTS="${AUTODREAM_L2_ATTEMPTS:-3}"
   L2_ATTEMPTED=0
@@ -4061,6 +4146,9 @@ PY
   log "L2 done in ${L2_ELAPSED}s (exit $L2_RC, $attempt attempt(s))"
 
   retire_superseded_report_copies
+
+  if [ "$CONSUME_SAFE" = 1 ]; then run_skill_drafts "$L2_DELIVERED" trailer
+  else run_skill_drafts 0; fi
 
   if [ -f "$REPORT_PATH" ]; then
     log "report bytes: $(wc -c < "$REPORT_PATH" | tr -d ' ')"

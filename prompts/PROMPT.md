@@ -106,6 +106,15 @@ Rows from one session can describe the same calls in different words: never add 
 
 List every candidate that qualifies, strongest evidence first. For each, give a proposed name, one-line trigger description, steps with the inputs that vary, the script to bundle, evidence (date, hash and count), scope (global or the single repo it belongs to), and what manual work it replaces. When at least one qualifies, add exactly one open question, titled `Which skill candidates should be built?`, that names every candidate with its count and its one-line trigger, and cites no hash. Never add one question per candidate. If `procedures.tsv` is missing, or `procedures_unmeasured` in `run-stats.txt` is above 0, state how many sessions were not measured; if the count is unavailable, say unknown.
 
+For each qualifying candidate, emit one JSON object in the skill block after the report and any pins. Use these fields.
+
+- `name` is a kebab-case name of at most 48 characters.
+- `trigger` is a when-to-use description of at most 300 characters.
+- `scope` is `global` or a single project folder name.
+- `evidence` contains one to five objects with only `date` and `hash`. Copy the YYYY-MM-DD date and 12-character hex hash from the procedure row.
+- `steps` contains two to eight strings in execution order.
+- `script` describes the script to bundle in at most 300 characters, or is `null` when no script is needed.
+
 ## Skill coverage gaps
 This section covers existing skills only.
 Cross-reference `missed_skill` findings (every one is a `findings.tsv` row, with the skill named in its `what`) against installed skills. **Before recommending "create skill X", actually read `<findings-dir>/skills-inventory.txt` in full, check the built-in skills your session skill surface exposes, and confirm no active skill with that name or trigger set already exists.** If one exists, the gap is a *triggering* problem, not a missing skill — reframe it as "skill X exists but didn't fire on pattern Y; consider adding trigger phrase Z" and do not propose creating it. Only flag "skill to create" when the filesystem confirms nothing covers the pattern.
@@ -250,7 +259,8 @@ Still read the field, for the one thing it proved good at: **compliance detectio
 5. Decide the pins first (see Memory pins): each high-confidence high-severity recurring finding may get one. The report must name only pins you are about to print.
 6. Print the complete report to stdout, then a line containing exactly `AUTODREAM_REPORT_END`. A report cut off before that line is retried whole, and so are its pins: nothing before the sentinel is stored.
 7. If there are pins, print `AUTODREAM_PINS_BEGIN`, one JSON object per line, then `AUTODREAM_PINS_END`.
-8. Print one line: `report: <report-path>` (the literal path from line 2), then a 3-line summary (sessions reviewed, findings, pins proposed), then exit.
+8. If there are skill candidates, print `AUTODREAM_SKILLS_BEGIN`, one JSON object per line, then `AUTODREAM_SKILLS_END`. Put the block after any pins and before the summary lines. Emit it once, without a code fence. Omit the block when there are no qualifying candidates.
+9. Print `report: <report-path>` using the named report destination. Print the three summary lines (sessions reviewed, findings, pins proposed), then exit.
 
 ## Style
 

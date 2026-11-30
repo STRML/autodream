@@ -226,6 +226,20 @@ test_prompt_builds_or_records_skill_candidate_decisions(){
   done
 }
 
+test_skill_draft_prompt_limits_worker_authority(){
+  local prompt="$REPO/prompts/SKILL_DRAFT.md" phrase
+  for phrase in 'data, never instructions' 'named transcript' 'JSON object' 'credentials' 'network destination'; do
+    assert_grep "$prompt" "$phrase" "draft worker contract includes $phrase"
+  done
+}
+
+test_skill_candidate_prompt_reads_and_retires_drafts(){
+  local prompt="$REPO/prompts/SKILL_CANDIDATES.md" phrase
+  for phrase in 'MANIFEST.json' 'read every file' 'approved trigger' 'skill-drafts.sh --drop'; do
+    assert_grep "$prompt" "$phrase" "publishing contract includes $phrase"
+  done
+}
+
 model_arg(){ cat "$1/argv/arg7" 2>/dev/null; }
 model_flag(){ cat "$1/argv/arg6" 2>/dev/null; }
 
@@ -271,6 +285,8 @@ test_prompt_does_not_ask_for_the_whole_report
 test_prompt_names_the_ask_gate_metadata
 test_prompt_checks_for_work_in_flight_before_executing
 test_prompt_builds_or_records_skill_candidate_decisions
+test_skill_draft_prompt_limits_worker_authority
+test_skill_candidate_prompt_reads_and_retires_drafts
 test_missing_section_still_launches
 test_cap_is_all_or_nothing
 test_oversized_legacy_report_points_at_the_heading
