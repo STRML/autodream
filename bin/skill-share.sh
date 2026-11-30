@@ -15,6 +15,9 @@ state_of() {
 
 check_all() {
   local names path name agents claude status=0
+  for path in "$AGENTS_DIR" "$CLAUDE_DIR"; do
+    [ -d "$path" ] && [ -r "$path" ] && [ -x "$path" ] || { echo "skill-share: cannot read $path" >&2; return 2; }
+  done
   names=$(
     for path in "$AGENTS_DIR"/* "$CLAUDE_DIR"/*; do
       [ -d "$path" ] || [ -L "$path" ] || continue
@@ -65,6 +68,7 @@ front_name=${front_name%\"}; front_name=${front_name#\"}
 front_name=${front_name%\'}; front_name=${front_name#\'}
 [ "$front_name" != "$frontmatter" ] || { echo "skill-share: $skill_file has no frontmatter name" >&2; exit 1; }
 [ -n "$front_name" ] || { echo "skill-share: $skill_file has no frontmatter name" >&2; exit 1; }
+case "$front_description" in '""'|"''"|null|'~'|'#'*) front_description="" ;; esac
 [ -n "$front_description" ] || { echo "skill-share: $skill_file has no frontmatter description" >&2; exit 1; }
 [ "$front_name" = "$name" ] || { echo "skill-share: frontmatter name '$front_name' does not match '$name'" >&2; exit 1; }
 
@@ -75,7 +79,7 @@ link_target=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.
   exit 1
 }
 if [ -e "$target" ] || [ -L "$target" ]; then
-  if [ -L "$target" ] && [ "$(readlink "$target" 2>/dev/null)" = "$link_target" ]; then
+  if [ -L "$target" ] && [ "$(cd -P "$target" 2>/dev/null && pwd)" = "$(cd -P "$skill_dir" && pwd)" ]; then
     echo "already shared: $name"
     exit 0
   fi

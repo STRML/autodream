@@ -17,6 +17,7 @@ write_finding(){
   local dir=$1 hash=$2 json=$3
   mkdir -p "$dir"
   printf '%s\n' "$json" > "$dir/$hash.json"
+  printf '%s\ttriaged\tp\tclaude\tfalse\tfalse\n' "$hash" >> "$dir/rollup.tsv"
 }
 run_procedures(){ /bin/bash "$BIN" "$T/findings" "$1" "${2:-14}"; }
 row_count(){ tail -n +2 "$1" | wc -l | tr -d ' '; }
@@ -76,6 +77,15 @@ assert_eq "$rc" "1" "output write failure is reported"
 assert_eq "$(cat "$T/blocked-root/$today")" "keep" "existing destination survives the failed replacement"
 assert_eq "$(find "$T/blocked-root" -name 'procedures.tsv.tmp.*' | wc -l | tr -d ' ')" "0" "failed output leaves no temp"
 
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$T/ro/$today" && chmod 555 "$T/ro/$today"
+  /bin/bash "$BIN" "$T/ro" "$today" > "$T/output" 2> "$T/err"; rc=$?
+  chmod 755 "$T/ro/$today"
+  assert_eq "$rc" "1" "an unwritable directory is reported"
+  assert_eq "$(ls -A "$T/ro/$today")" "" "and holds no partial file"
+fi
+assert_eq "$(/bin/bash "$BIN" "$T/findings" "$today" 08 > "$T/output" 2>&1; echo $?)" "0" "a leading zero is a decimal day count"
+
 echo "# stale procedure output is removed before collection"
 printf 'stale\n' > "$T/findings/$today/procedures.tsv"
 run_procedures "$today" > "$T/output" 2> "$T/err"; rc=$?
@@ -104,9 +114,9 @@ assert_grep "$T/findings/$today/procedures.tsv" 'kept-row' "a partial session ke
 assert_grep "$T/output" 'unmeasured=1' "and is counted as unmeasured"
 
 echo "# a citation to a past session in the procedure table resolves"
-printf 'evidence %s\nunknown %s\n' "$(h 21)" "$(h 99)" > "$T/report.md"
+printf '## Top patterns\nwrong %s\nunknown %s\n## Skill candidates\nevidence %s\n' "$(h 22)" "$(h 99)" "$(h 21)" > "$T/report.md"
 /bin/bash "$REPO/bin/citation-check.sh" "$T/report.md" "$T/findings/$today" > "$T/cite" 2>&1
-assert_grep "$T/cite" 'citations_unresolved: 1' "only the unknown hash is unresolved"
+assert_grep "$T/cite" 'citations_unresolved: 2' "a past hash resolves only in the skill candidates"
 
 printf '\npassed: %s   failed: %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

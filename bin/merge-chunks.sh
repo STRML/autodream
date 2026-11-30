@@ -62,7 +62,7 @@ jq -s --arg session "$session" --argjson elided "$elided" '
         | reduce .[] as $procedure ([]; if any(.[]; .name == $procedure.name)
           then map(if .name == $procedure.name then .times += $procedure.times else . end)
           elif length < 5 then . + [$procedure] else . end)),
-      procedures_partial: ($all | any(.[]; (.procedures | type) != "array")),
+      procedures_partial: ($elided > 0 or ($all | any(.[]; (.procedures | type) != "array"))),
       deferred_ideas: ([$all[].deferred_ideas | arr | .[]
         | select(type == "object"
           and (.idea | type == "string" and length > 0 and length <= 120 and (contains("\n") | not))

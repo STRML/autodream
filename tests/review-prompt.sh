@@ -215,11 +215,14 @@ test_prompt_checks_for_work_in_flight_before_executing(){
 }
 
 test_prompt_builds_or_records_skill_candidate_decisions(){
-  local root; root=$(setup_env); mk_report "$root" 2020-01-02 "$Q_BLOCK"
+  local root copy; root=$(setup_env); mk_report "$root" 2020-01-02 "$Q_BLOCK"
   run_review "$root" --force 2020-01-02
   system_prompt "$root" > "$root/sp"
-  for phrase in 'skill-creator' '~/.agents/skills' '.agents/skills' 'skill-share.sh' 'credentials' 'private hosts' 'autodream-note.sh' '90 days'; do
-    assert_grep "$root/sp" "$phrase" "the prompt covers: $phrase"
+  for copy in "$root/sp" "$REPO/skills/autodream/SKILL.md" "$REPO/mods/autodream-band/hooks/lib.ts"; do
+    assert_grep "$copy" 'SKILL_CANDIDATES.md' "every triage entry point names the skill rules: ${copy##*/}"
+  done
+  for phrase in 'skill-creator' '~/.agents/skills' 'skill-share.sh' 'credentials' 'private hosts' 'autodream-note.sh' '90 days' 'not declined' 'in-flight check'; do
+    assert_grep "$REPO/prompts/SKILL_CANDIDATES.md" "$phrase" "the skill rules cover: $phrase"
   done
 }
 

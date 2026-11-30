@@ -10,6 +10,7 @@ REPORT_DATE=${2:-}
 DAYS=${3:-14}
 [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage
 case "$DAYS" in ''|*[!0-9]*) usage ;; esac
+DAYS=$((10#$DAYS))
 [ "$DAYS" -gt 0 ] || usage
 
 BIN_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -56,14 +57,14 @@ sessions_of() {
 }
 
 join_trusted() {
-  awk -F'\t' -v OFS='\t' -v date="$2" -v roll="$1/rollup.tsv" -v src="$1/sessions-source.txt" '
+  awk -F'\t' -v OFS='\t' -v date="$2" -v roll="$1/rollup.tsv" '
     BEGIN {
-      while ((getline line < roll) > 0) {
+      while ((got = (getline line < roll)) > 0) {
         split(line, a, "\t")
         if (a[6] == "true" || a[20] == "yes") skip[a[1]] = 1
-        parent[a[1]] = a[7]
+        source[a[1]] = a[4]; parent[a[1]] = a[7]
       }
-      while ((getline line < src) > 0) { split(line, a, "\t"); if (!(a[1] in source)) source[a[1]] = a[2] }
+      if (got < 0) exit 1
     }
     ($2 in skip) { next }
     $1 == "S" { print "S", date, $3 }
@@ -77,12 +78,14 @@ ALL=$(
     [ "$(pdate_shift "$date" 0 d 2>/dev/null)" = "$date" ] || continue
     [ "$date" \> "$REPORT_DATE" ] && continue
     [ "$date" \< "$START_DATE" ] && continue
-    facts=measured
-    [ -s "$date_dir/rollup.tsv" ] || facts=unfiltered
-    printf 'D\t%s\t%s\n' "$date" "$facts"
-    sessions_of "$date_dir" | join_trusted "$date_dir" "$date"
+    if [ ! -s "$date_dir/rollup.tsv" ] || [ ! -r "$date_dir/rollup.tsv" ]; then
+      printf 'D\t%s\tunfiltered\n' "$date"
+      continue
+    fi
+    printf 'D\t%s\tmeasured\n' "$date"
+    sessions_of "$date_dir" | join_trusted "$date_dir" "$date" || exit 1
   done
-)
+) || { echo "procedures.sh: collecting procedures failed" >&2; exit 1; }
 summary=$(printf '%s\n' "$ALL" | awk -F'\t' -v today="$REPORT_DATE" '
   $1 == "D" { dates++; if ($3 == "unfiltered") unfiltered++ }
   $1 == "S" { sessions++; if ($2 == today && $3 == "unmeasured") unmeasured++ }

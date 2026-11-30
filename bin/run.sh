@@ -2280,7 +2280,7 @@ write_rollup() {
 
 write_procedures() {
   local out
-  rm -f "$FINDINGS_DIR/procedures.tsv" 2>/dev/null
+  rm -f "$FINDINGS_DIR/procedures.tsv" 2>/dev/null || : > "$FINDINGS_DIR/procedures.tsv"
   if [ -z "$PROCEDURES" ] || [ ! -r "$PROCEDURES" ]; then
     log "WARNING: procedures.sh not found; L2 has no procedures.tsv to read"
     printf 'procedures: helper missing\n' >> "$FINDINGS_DIR/run-stats.txt"

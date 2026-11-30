@@ -174,6 +174,7 @@ link "$REPO_DIR/prompts/PROMPT.md"      "$TARGET/PROMPT.md"
 link "$REPO_DIR/prompts/SESSION_TRIAGE.md" "$TARGET/SESSION_TRIAGE.md"
 link "$REPO_DIR/prompts/THREAD_LINKER.md" "$TARGET/THREAD_LINKER.md"
 link "$REPO_DIR/prompts/TRIAGE_DREAM.md"   "$TARGET/TRIAGE_DREAM.md"
+link "$REPO_DIR/prompts/SKILL_CANDIDATES.md" "$TARGET/SKILL_CANDIDATES.md"
 link "$REPO_DIR/prompts/L2_SYSTEM.txt"      "$TARGET/L2_SYSTEM.txt"
 
 if [ "$SKILL" = 1 ] && [ -z "${AUTODREAM_SKILLS_DIR:-}" ] && [ "$(printf '%s' "$TARGET_PARENT" | sed 's:/*$::')" != "$HOME/.claude" ]; then

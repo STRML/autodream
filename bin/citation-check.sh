@@ -16,6 +16,7 @@ hashes=$(sed 's/[^0-9a-f]/ /g' "$report" 2>/dev/null \
          | tr ' ' '\n' \
          | grep -xE '[0-9a-f]{12}' \
          | sort -u)
+elsewhere=$(awk '/^## /{ skip = ($0 ~ /^## (Skill candidates|Open questions)/) } !skip' "$report" | sed 's/[^0-9a-f]/ /g' | tr ' ' '\n' | grep -xE '[0-9a-f]{12}' | sort -u)
 total=0; unresolved=0; gated=0; by_path=0
 unresolved_list=""; gated_list=""
 
@@ -31,7 +32,7 @@ for h in $hashes; do
   total=$((total + 1))
   f="$fdir/$h.json"
   if [ ! -s "$f" ]; then
-    if awk -F'\t' -v h="$h" 'NR > 1 && $2 == h { found = 1 } END { exit !found }' "$fdir/procedures.tsv" 2>/dev/null; then
+    if ! printf '%s\n' "$elsewhere" | grep -qxF "$h" && awk -F'\t' -v h="$h" 'NR > 1 && $2 == h { found = 1 } END { exit !found }' "$fdir/procedures.tsv" 2>/dev/null; then
       :
     elif printf '%s\n' "$session_paths" | grep -qF "$h" 2>/dev/null; then
       by_path=$((by_path + 1))
