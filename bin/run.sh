@@ -2493,7 +2493,7 @@ dispatch_l1() { # one parallel pass; idempotent worker → only the still-missin
       fi
     fi
     sz=$(wc -c < "$readpath" | tr -d " ")
-    slimsrc=""
+    slimsrc=""; l1_blocked=0
     if [ "${sz:-0}" -gt "${AUTODREAM_SLIM_BYTES:-262144}" ] && [ -x "$SLIM" ]; then
       slimfile="$FINDINGS_DIR/$hash.slim.jsonl"
       slimsrc="$readpath"
@@ -2530,7 +2530,7 @@ dispatch_l1() { # one parallel pass; idempotent worker → only the still-missin
       exit 0
     fi
 
-    chunked=0; nchunks=1; elided=0; chunkroot=""; l1_blocked=0
+    chunked=0; nchunks=1; elided=0; chunkroot=""
     if [ "${L1_CHUNKING:-0}" = 1 ]; then
       csz=$(wc -c < "$readpath" | tr -d " ")
       if [ "${csz:-0}" -gt "$AUTODREAM_L1_CHUNK_BYTES" ]; then
