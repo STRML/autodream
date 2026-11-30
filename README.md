@@ -26,6 +26,7 @@ Every night at 03:15, `autodream` reads yesterday's Claude Code, Codex, Antigrav
 | Grounded fixes, not vague advice | Every proposed rule or doc edit cites the exact `file:line` it inspected, and `review.sh` walks open questions one by one in the morning. |
 | Never drop a half-finished thread | Tracks open work across days in `threads.jsonl`, flags threads that go quiet, and lets you resume them with one command. |
 | Remember what worked | Promotes high-confidence lessons into Mnemopi memories automatically, and tracks upstream Claude Code, Codex, and OMP changelog updates overnight. |
+| Turn repeated work into shared skills | Clusters reusable procedures across sessions and proposes build-ready skills shared by Claude Code, Codex, and OMP. |
 | Multi-machine and multi-harness | Scans Claude Code (`~/.claude*/projects`), Codex (`~/.codex/sessions`), Antigravity (`~/.gemini/antigravity-cli/brain`), and OMP session trees, plus remote hosts over read-only ssh. |
 | Sandboxed by default | Layer 1 workers run inside macOS `sandbox-exec` or Linux `bwrap` confinement, and Layer 2 holds `Glob` and `Read` only. |
 

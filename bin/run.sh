@@ -204,6 +204,11 @@ fi
 CHUNKER=$(find_lib chunk-transcript.sh) || CHUNKER=""
 MERGER=$(find_lib merge-chunks.sh) || MERGER=""
 ROLLUP=$(find_lib rollup.sh) || ROLLUP=""
+if [ -n "${AUTODREAM_PROCEDURES_BIN+x}" ]; then
+  PROCEDURES="$AUTODREAM_PROCEDURES_BIN"
+else
+  PROCEDURES=$(find_lib procedures.sh) || PROCEDURES=""
+fi
 L1_CONFINER=$(find_lib l1-confine.sh) || L1_CONFINER=""
 L1_CHUNKING=0
 if [ "$AUTODREAM_L1_CHUNK_BYTES" -gt 0 ] && [ -n "$CHUNKER" ] && [ -n "$MERGER" ]; then
@@ -2273,6 +2278,27 @@ write_rollup() {
   printf 'sandbox_shape_denies_min: %s\n' "$AUTODREAM_SANDBOX_SHAPE_MIN" >> "$FINDINGS_DIR/run-stats.txt"
 }
 
+write_procedures() {
+  local out
+  rm -f "$FINDINGS_DIR/procedures.tsv" 2>/dev/null
+  if [ -z "$PROCEDURES" ] || [ ! -r "$PROCEDURES" ]; then
+    log "WARNING: procedures.sh not found; L2 has no procedures.tsv to read"
+    printf 'procedures: helper missing\n' >> "$FINDINGS_DIR/run-stats.txt"
+    return 0
+  fi
+  out=$(bash "$PROCEDURES" "$AUTODREAM_DIR/findings" "$TARGET_DATE" 14 2>>"$RUN_LOG" | tail -1)
+  case "$out" in
+    "procedures: rows="*) ;;
+    *) log "WARNING: procedures.sh failed; L2 has no procedures.tsv to read"
+       rm -f "$FINDINGS_DIR/procedures.tsv" 2>/dev/null
+       printf 'procedures: failed\n' >> "$FINDINGS_DIR/run-stats.txt"
+       return 0 ;;
+  esac
+  log "$out"
+  printf '%s\n' "${out#procedures: }" | tr ' ' '\n' \
+    | sed -n 's/^\([a-z_]*\)=\([0-9]*\)$/procedures_\1: \2/p' >> "$FINDINGS_DIR/run-stats.txt"
+}
+
 L1_CONFINED=no
 L1_CONFINE_USING=none
 L1_CONFINE_REASON="not_reached"
@@ -3907,6 +3933,7 @@ PY
   list_repos_to_triage
 
   write_rollup
+  write_procedures
 
   thread_refresh_accepted
   run_threads_update

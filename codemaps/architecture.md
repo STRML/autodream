@@ -36,11 +36,12 @@ bin/run.sh  TARGET_DATE
       ├─ changelog_window()      → findings/<date>/changelog-window.md  (git log -p on claude-code CHANGELOG)
       │
       ├─ rollup.sh → findings/<date>/rollup.tsv + categories.tsv + findings.tsv  (what L2 counts from)
+      ├─ procedures.sh → findings/<date>/procedures.tsv  (validated reusable procedures from the last 14 report days)
       ├─ threads.sh update after rollup → threads.jsonl; report → findings/<date>/dropped-threads.md
       │
       ├─ L2 retry loop (AUTODREAM_L2_ATTEMPTS):
       │     claude --print (opus, lean flags) with PROMPT.md
-      │       reads rollup.tsv + categories.tsv + findings.tsv + run-stats.txt + changelog-window.md + dropped-threads.md by exact path;
+      │       reads rollup.tsv + categories.tsv + findings.tsv + procedures.tsv + run-stats.txt + changelog-window.md + dropped-threads.md by exact path;
       │       opens single <hash>.json files for evidence only (never lists the findings dir)
       │       writes dreams/<date>.md; may write findings/<date>/pins.jsonl (proposed pins)
       │
@@ -95,6 +96,8 @@ charts with accessible labels and value tables. Category totals use severity=all
 | `bin/threads.sh` | atomic cross-day thread index and CLI: `update`, `report`, `list`, `search`, `move` (with `close` and `reopen` as aliases), `resume`, `explore`, and bounded `backfill`; `update` links work goals and deferred ideas keyed by normalized (idea, quote) pairs with first-offer handles and original text/quotes in `threads-idea-offers.tsv`, retries of unlinked handles, and achieved work from another source completing idea threads; `explore` opens `threads.html` and launches a Read/Bash Claude session in a cmux split with MCP, slash commands and hooks disabled and Bash permission scoped to this CLI; report ranking is date-derived and has no watermark. |
 | `bin/root-probe.sh` | detect the `~/.claude*/projects` buckets and decide which to index. `--consolidated`/`--unindexed`/`--list` (read-only, nightly), `--ask`/`--default-index` (install-time; writes root-choices.conf + the managed `SESSION_ROOTS` config section). Artifacts only, no model calls |
 | `bin/rollup.sh` | `rollup.tsv` (one row per session, gated included, `status` and `sandbox` columns) + `categories.tsv` (per category and severity, plus an `all` row: sessions, findings, example hashes, `sessions_real`/`sessions_sandbox`/`weighted` for trig-* eval sandboxes at quarter weight) + `findings.tsv` (one row per finding) for L2 to count from, since its Glob stops at 200 entries. `<findings-dir> [<out-dir>]`; one line of counts on stdout, which `run.sh` turns into `rollup_*` keys in `run-stats.txt`. Artifacts only, no model calls |
+| `bin/procedures.sh` | Recomputes a 14-day `procedures.tsv` from 12-hex findings JSON files, preserving unknown counts for missing report-day facets; each write is atomic. `<findings-root> <date> [days]` |
+| `bin/skill-share.sh` | Links a validated shared skill from `~/.agents/skills/<name>` into Claude Code's `~/.claude/skills`, or `--check` lists harness inventory gaps |
 | `bin/citation-check.sh` | resolve every 12-hex session citation in a finished report against the findings dir: emits `citations_total` / `citations_unresolved` / `citations_to_gated` / `citations_resolved_by_path` (+ `_list` keys) on stdout, which `run.sh` appends to `run-stats.txt` after L2. Catches L2 attaching real content to the wrong session hash — including a noise-gated stub it never received content for. Resolves findings hashes and session-UUID tails; matches backticked AND bare hashes; biased to false alarm over false all-clear. Never fatal; exit 2 only when the check could not run. Artifacts only, no model calls |
 | `bin/notify.sh` | extract "Open questions" → inbox file, counted from the `open-questions=N` marker, opened via `$AUTODREAM_OPEN` |
 | `bin/review.sh` | interactive morning triage (launches `claude` with the report's **questions block only** in `--append-system-prompt` — `report_questions` from `report-format.sh`, never the report body — and a real instruction rather than `go`); `AUTODREAM_TRIAGE_SURFACE=cmux` (config/env) launches it in its own cmux workspace instead of inline. Skips the session entirely (prints a notice) when the report has 0 open questions or is already triaged — reads the `<!-- autodream:open-questions=N -->` marker, falls back to prose, launches on anything ambiguous; `--force` overrides. Skip check runs before the cmux branch so a skip never spawns a workspace |

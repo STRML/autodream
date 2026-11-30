@@ -182,6 +182,7 @@ if printf '%s' "$line1" | grep -q '^Session transcript'; then
   write_chunked() { # $1=i $2=n
     jq -cn --argjson i "$1" --argjson n "$2" '{session_path:"x",project:"proj-a",turn_count:2,tool_call_count:0,tools_used:[],
       skills_invoked:[],models_used:[],notable_initiatives:["initiative-\($i)"],underlying_goal:"goal-\($i)",
+      procedures:(if $i == 2 then [{name:"sync-files",goal:"Sync generated files",steps:["read settings","copy files"],times:2,quote:"rsync output"}] elif $i == 3 then [{name:"sync-files",goal:"Sync generated files",steps:["read settings","copy files"],times:3,quote:"rsync output"},{name:"publish-report",goal:"Publish report",steps:["build report","copy report"],times:1,quote:"cp report"}] else [] end),
       outcome:(if $i == $n then "fully_achieved" else "partially_achieved" end),
       satisfaction_signals:{happy:0,satisfied:1,dissatisfied:0,frustrated:0},instructions_given:[],
       deferred_ideas:(if $i == 1 then null elif $i == 2 then [{idea:"idea-a",quote:"quote-a"},{idea:"idea-b",quote:"quote-b"},"bad",{idea:"too long",quote:("x" * 200)}] elif $i == 3 then [{idea:"idea-a",quote:"quote-a"},{idea:"idea-c",quote:"quote-c"},{idea:"idea-d",quote:"quote-d"}] else [] end),
@@ -209,7 +210,7 @@ if printf '%s' "$line1" | grep -q '^Session transcript'; then
     l1_reply
     exit 0
   fi
-  write_findings() { printf '{"session_path":"x","project":"proj-a","turn_count":2,"tool_call_count":0,"tools_used":[],"skills_invoked":[],"models_used":[],"notable_initiatives":[],"underlying_goal":null,"outcome":"fully_achieved","satisfaction_signals":{"happy":0,"satisfied":1,"dissatisfied":0,"frustrated":0},"instructions_given":["always run tests after edits"],"findings":[]}' > "$out"; }
+  write_findings() { printf '{"session_path":"x","project":"proj-a","turn_count":2,"tool_call_count":0,"tools_used":[],"skills_invoked":[],"models_used":[],"notable_initiatives":[],"underlying_goal":null,"outcome":"fully_achieved","satisfaction_signals":{"happy":0,"satisfied":1,"dissatisfied":0,"frustrated":0},"instructions_given":["always run tests after edits"],"deferred_ideas":[],"procedures":[],"findings":[]}' > "$out"; }
   write_badproject() { printf '{"session_path":"%s","project":"WRONG-PROJECT","turn_count":2,"tool_call_count":0,"tools_used":[],"skills_invoked":[],"models_used":[],"notable_initiatives":[],"findings":[]}' "$sess" > "$out"; }
   case "$mode" in
     chunked) if [ -n "$ci" ]; then write_chunked "$ci" "$cn"; else write_findings; fi ;;
@@ -285,6 +286,10 @@ if printf '%s' "$line1" | grep -q '^Session transcript'; then
   if [ -n "${MOCK_THREADS_L1_IDEAS:-}" ] && [ -s "$out" ]; then
     jq --argjson ideas "$MOCK_THREADS_L1_IDEAS" '.deferred_ideas = $ideas' "$out" > "$out.threads.tmp" \
       && mv "$out.threads.tmp" "$out"
+  fi
+  if [ -n "${MOCK_PROCEDURES:-}" ] && [ -s "$out" ]; then
+    jq --argjson procedures "$MOCK_PROCEDURES" '.procedures = $procedures' "$out" > "$out.procedures.tmp" \
+      && mv "$out.procedures.tmp" "$out"
   fi
   if [ -n "${MOCK_THREADS_TAMPER:-}" ] && [ -s "$out" ]; then
     tamper_worklist "$fdir_l1"

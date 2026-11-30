@@ -41,6 +41,13 @@ jq -s --arg session "$session" --argjson elided "$elided" '
   def clean: gsub("[\\x00-\\x1F\\x7F]"; " ") | gsub("\\s+"; " ") | gsub("^\\s+|\\s+$"; "");
   def idea_identity: [.idea,.quote] | map(clean | ascii_downcase);
   def uniq_ordered: reduce .[] as $x ([]; if any(.[]; . == $x) then . else . + [$x] end);
+  def procedure_valid:
+    type == "object"
+    and (.name | type == "string" and length > 0 and length <= 48 and test("^[a-z0-9]+(-[a-z0-9]+)*$"))
+    and (.goal | type == "string" and length > 0 and length <= 140)
+    and (.steps | type == "array" and length >= 2 and length <= 6 and all(.[]; type == "string" and length > 0 and length <= 120))
+    and (.times | type == "number" and floor == . and . >= 1)
+    and (.quote | type == "string" and length > 0 and length <= 200);
   def dedupe: reduce .[] as $f ({seen: {}, out: []};
       ((($f.category // "") | tostring) + "|" + (($f.what // "") | tostring)) as $k
       | if $k != "|" and .seen[$k] then . else (.seen[$k] = true | .out += [$f]) end) | .out;
@@ -51,6 +58,10 @@ jq -s --arg session "$session" --argjson elided "$elided" '
       outcome: ([$all[].outcome | select(type == "string" and length > 0)] | .[-1]),
       notable_initiatives: ([$all[].notable_initiatives | strs | .[]] | uniq_ordered),
       instructions_given: ([$all[].instructions_given | strs | .[]] | uniq_ordered | .[0:3]),
+      procedures: ([$all[].procedures | arr | .[] | select(procedure_valid)]
+        | reduce .[] as $procedure ([]; if any(.[]; .name == $procedure.name)
+          then map(if .name == $procedure.name then .times += $procedure.times else . end)
+          elif length < 5 then . + [$procedure] else . end)),
       deferred_ideas: ([$all[].deferred_ideas | arr | .[]
         | select(type == "object"
           and (.idea | type == "string" and length > 0 and length <= 120 and (contains("\n") | not))
