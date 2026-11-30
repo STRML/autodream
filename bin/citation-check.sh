@@ -16,7 +16,7 @@ hashes=$(sed 's/[^0-9a-f]/ /g' "$report" 2>/dev/null \
          | tr ' ' '\n' \
          | grep -xE '[0-9a-f]{12}' \
          | sort -u)
-elsewhere=$(awk '/^## /{ skip = ($0 ~ /^## (Skill candidates|Open questions)/) } !skip' "$report" | sed 's/[^0-9a-f]/ /g' | tr ' ' '\n' | grep -xE '[0-9a-f]{12}' | sort -u)
+elsewhere=$(awk '/^## /{ skip = ($0 ~ /^## Skill candidates/) } !skip' "$report" | sed 's/[^0-9a-f]/ /g' | tr ' ' '\n' | grep -xE '[0-9a-f]{12}' | sort -u)
 total=0; unresolved=0; gated=0; by_path=0
 unresolved_list=""; gated_list=""
 

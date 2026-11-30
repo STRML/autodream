@@ -80,6 +80,7 @@ ALL=$(
     [ "$date" \< "$START_DATE" ] && continue
     if [ ! -s "$date_dir/rollup.tsv" ] || [ ! -r "$date_dir/rollup.tsv" ]; then
       printf 'D\t%s\tunfiltered\n' "$date"
+      sessions_of "$date_dir" | awk -F'\t' -v OFS='\t' -v date="$date" '$1 == "S" { print "S", date, "unmeasured" }' || exit 1
       continue
     fi
     printf 'D\t%s\tmeasured\n' "$date"

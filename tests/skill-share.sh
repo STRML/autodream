@@ -72,6 +72,12 @@ skill paired
 ln -s ../../.agents/skills/paired "$CLAUDE_SKILLS_DIR/paired"
 assert_eq "$(rc_of --check)" "1" "remaining missing skills still fail the inventory"
 
+echo "# a comment-only or empty quoted description is empty"
+mkdir -p "$T/c3/agents/nodesc" "$T/c3/claude"
+printf -- '---\nname: nodesc\ndescription: "" # none\n---\n' > "$T/c3/agents/nodesc/SKILL.md"
+AGENTS_SKILLS_DIR="$T/c3/agents" CLAUDE_SKILLS_DIR="$T/c3/claude" /bin/bash "$BIN" nodesc > "$T/c3.out" 2>&1; rc=$?
+assert_eq "$rc" "1" "an empty description with a comment is refused"
+
 echo "# a broken link is not shared, and a quoted frontmatter name is accepted"
 mkdir -p "$T/c2/agents/ok" "$T/c2/claude"
 printf -- '---\nname: "ok"\ndescription: d\n---\n' > "$T/c2/agents/ok/SKILL.md"

@@ -103,6 +103,11 @@ row(){ printf '%s\ttriaged\tp\tclaude\tfalse\t%s\t%s\t\t\t\t\t\t\t\t\t\t\t\t\t%s
 run_procedures "$today" > "$T/output" 2> "$T/err"
 assert_grep "$T/output" 'rows=2 sessions=2' "advisor and eval-sandbox sessions are dropped"
 assert_grep "$T/output" 'dates=2 unfiltered=1' "a date without a rollup is named unfiltered"
+printf '%s\n' "$one" > "$T/findings/$today/$(h 25).json"
+run_procedures "$today" > "$T/output" 2> "$T/err"
+assert_grep "$T/output" 'rows=2 sessions=3 unmeasured=1' "a report day without a rollup is unmeasured, not zero"
+rm "$T/findings/$today/$(h 25).json"
+run_procedures "$today" > "$T/output" 2> "$T/err"
 assert_eq "$(awk -F '\t' -v h="$(h 22)" '$2 == h { print $5 }' "$T/findings/$today/procedures.tsv")" "$(h 21)" "a past worker carries its parent"
 
 echo "# the cap counts valid items only, and a partial chunked session is unmeasured but keeps its rows"

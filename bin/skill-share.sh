@@ -64,6 +64,8 @@ frontmatter=$(awk '
 ' "$skill_file")
 front_name=${frontmatter%%$'\t'*}
 front_description=${frontmatter#*$'\t'}
+front_description=${front_description%%[[:space:]]#*}
+front_name=${front_name%%[[:space:]]#*}
 front_name=${front_name%\"}; front_name=${front_name#\"}
 front_name=${front_name%\'}; front_name=${front_name#\'}
 [ "$front_name" != "$frontmatter" ] || { echo "skill-share: $skill_file has no frontmatter name" >&2; exit 1; }
