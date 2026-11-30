@@ -108,6 +108,10 @@ w procedure2.json '{"findings":[],"procedures":[{"name":"sync-db","goal":"Sync r
 "$MG" --session /s "$TMP/procedure1.json" "$TMP/procedure2.json" > "$TMP/out.json"
 assert_eq "$(J '.procedures | length')" "5" "unique procedures are capped at five"
 assert_eq "$(J '[.procedures[] | select(.name == "sync-db") | .times] | add')" "5" "same procedure count sums across chunks"
+assert_eq "$(J '.procedures_partial')" "false" "every chunk measured procedures"
+w procedure3.json '{"findings":[]}'
+"$MG" --session /s "$TMP/procedure1.json" "$TMP/procedure3.json" > "$TMP/partial.json"
+assert_eq "$(jq -r '.procedures_partial' "$TMP/partial.json")" "true" "a chunk without procedures makes the session partial"
 assert_eq "$(J '[.procedures[].name] | join(",")')" "sync-db,search-logs,publish-report,four,five" "chunk order is preserved"
 
 echo "# merge: distinct ideas can share evidence; normalized pairs dedupe"

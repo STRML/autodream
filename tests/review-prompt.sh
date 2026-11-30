@@ -203,7 +203,7 @@ test_prompt_checks_for_work_in_flight_before_executing(){
   assert_grep "$root/sp" 'AUTODREAM_DIR:-\$HOME/.claude/autodream}/triage-inflight.sh' "the script path reaches the session as text for its own shell to expand"
   local check_line exec_line
   check_line=$(grep -n 'triage-inflight.sh' "$root/sp" | head -1 | cut -d: -f1)
-  exec_line=$(grep -n '^[0-9]*\. Ask the skill-candidates question' "$root/sp" | head -1 | cut -d: -f1)
+  exec_line=$(grep -n '^[0-9]*\. If approved' "$root/sp" | head -1 | cut -d: -f1)
   [ -n "$check_line" ] && [ -n "$exec_line" ] && [ "$check_line" -lt "$exec_line" ] \
     && ok "the in-flight check comes before the step that executes" || no "the in-flight check comes before the step that executes (check=$check_line exec=$exec_line)"
   local copy

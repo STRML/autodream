@@ -7,6 +7,12 @@ usage() { echo "usage: skill-share.sh <name> | --check" >&2; exit 2; }
 AGENTS_DIR=${AGENTS_SKILLS_DIR:-$HOME/.agents/skills}
 CLAUDE_DIR=${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}
 
+state_of() {
+  if [ -f "$1/SKILL.md" ]; then echo present
+  elif [ -e "$1" ] || [ -L "$1" ]; then echo broken
+  else echo missing; fi
+}
+
 check_all() {
   local names path name agents claude status=0
   names=$(
@@ -18,8 +24,10 @@ check_all() {
   [ -n "$names" ] || { echo "no skills found"; return 0; }
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    if [ -e "$AGENTS_DIR/$name" ] || [ -L "$AGENTS_DIR/$name" ]; then agents=present; else agents=missing; fi
-    if [ -e "$CLAUDE_DIR/$name" ] || [ -L "$CLAUDE_DIR/$name" ]; then claude=present; else claude=missing; fi
+    agents=$(state_of "$AGENTS_DIR/$name")
+    claude=$(state_of "$CLAUDE_DIR/$name")
+    if [ "$agents" = present ] && [ "$claude" = present ] \
+      && [ "$(cd -P "$AGENTS_DIR/$name" && pwd)" != "$(cd -P "$CLAUDE_DIR/$name" && pwd)" ]; then claude=different; fi
     printf '%s agents=%s claude=%s\n' "$name" "$agents" "$claude"
     [ "$agents" = present ] && [ "$claude" = present ] || status=1
   done <<EOF
@@ -53,6 +61,8 @@ frontmatter=$(awk '
 ' "$skill_file")
 front_name=${frontmatter%%$'\t'*}
 front_description=${frontmatter#*$'\t'}
+front_name=${front_name%\"}; front_name=${front_name#\"}
+front_name=${front_name%\'}; front_name=${front_name#\'}
 [ "$front_name" != "$frontmatter" ] || { echo "skill-share: $skill_file has no frontmatter name" >&2; exit 1; }
 [ -n "$front_name" ] || { echo "skill-share: $skill_file has no frontmatter name" >&2; exit 1; }
 [ -n "$front_description" ] || { echo "skill-share: $skill_file has no frontmatter description" >&2; exit 1; }

@@ -72,5 +72,18 @@ skill paired
 ln -s ../../.agents/skills/paired "$CLAUDE_SKILLS_DIR/paired"
 assert_eq "$(rc_of --check)" "1" "remaining missing skills still fail the inventory"
 
+echo "# a broken link is not shared, and a quoted frontmatter name is accepted"
+mkdir -p "$T/c2/agents/ok" "$T/c2/claude"
+printf -- '---\nname: "ok"\ndescription: d\n---\n' > "$T/c2/agents/ok/SKILL.md"
+ln -s "$T/c2/nowhere" "$T/c2/claude/ok"
+AGENTS_SKILLS_DIR="$T/c2/agents" CLAUDE_SKILLS_DIR="$T/c2/claude" /bin/bash "$BIN" --check > "$T/c2.out" 2>&1; rc=$?
+assert_eq "$rc" "1" "a dangling link fails the inventory"
+assert_grep "$T/c2.out" 'ok agents=present claude=broken' "and is named broken"
+rm "$T/c2/claude/ok"
+AGENTS_SKILLS_DIR="$T/c2/agents" CLAUDE_SKILLS_DIR="$T/c2/claude" /bin/bash "$BIN" ok > "$T/c2.out" 2>&1; rc=$?
+assert_eq "$rc" "0" "a quoted name matches its directory"
+AGENTS_SKILLS_DIR="$T/c2/agents" CLAUDE_SKILLS_DIR="$T/c2/claude" /bin/bash "$BIN" --check > /dev/null 2>&1; rc=$?
+assert_eq "$rc" "0" "a resolving link passes the inventory"
+
 printf '\npassed: %s   failed: %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

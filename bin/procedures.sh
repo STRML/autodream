@@ -20,70 +20,76 @@ START_DATE=$(pdate_shift "$REPORT_DATE" "-$((DAYS - 1))" d) || usage
 
 OUT_DIR="$ROOT/$REPORT_DATE"
 OUT="$OUT_DIR/procedures.tsv"
-HEADER=$(printf 'date\thash\tproject\tsource\tname\ttimes\tgoal\tsteps\tquote')
-BODY=""
-ROWS=0
-SESSIONS=0
-UNMEASURED=0
-DATES=0
+HEADER=$(printf 'date\thash\tproject\tsource\tparent\tname\ttimes\tgoal\tsteps\tquote')
+[ -d "$OUT_DIR" ] || { echo "procedures.sh: no output directory: $OUT_DIR" >&2; exit 1; }
+tmp=$(mktemp "$OUT.tmp.XXXXXX" 2>/dev/null) || { echo "procedures.sh: cannot create output temp in $OUT_DIR" >&2; exit 1; }
+trap 'rm -f "$tmp"' EXIT
 
-source_for() {
-  awk -F '\t' -v h="$1" '$1 == h { print $2; exit }' "$2/sessions-source.txt" 2>/dev/null
-}
+# shellcheck disable=SC2016
+SESSION_JQ='
+  def clean: gsub("[[:cntrl:]]"; " ") | gsub(" +"; " ") | gsub("^ +| +$"; "");
+  def text: type == "string" and length > 0;
+  def valid: type == "object"
+    and (.name | type == "string" and length <= 48 and test("^[a-z0-9]+(-[a-z0-9]+)*$"))
+    and (.goal | text) and (.quote | text)
+    and (.steps | type == "array" and length >= 2 and length <= 6 and all(.[]; text))
+    and (.times | type == "number" and floor == . and . >= 1);
+  if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end
+  | if has("error") or .skipped == "below_noise_gate" or (.findings | type) != "array" then empty
+    else
+      (["S", $h, (if (.procedures | type) == "array" and .procedures_partial != true then "measured" else "unmeasured" end)] | @tsv),
+      (.project as $p
+       | if (.procedures | type) == "array" then [.procedures[] | select(valid)][0:5][] else empty end
+       | ["R", $h, ($p | if type == "string" then clean else "" end), (.name), (.times | tostring),
+          (.goal | clean | .[0:140]), ([.steps[] | clean | .[0:120]] | join(" ; ")), (.quote | clean | .[0:200])] | @tsv)
+    end'
 
-for date_dir in "$ROOT"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
-  [ -d "$date_dir" ] || continue
-  date=${date_dir##*/}
-  [ "$(pdate_shift "$date" 0 d 2>/dev/null)" = "$date" ] || continue
-  [ "$date" \> "$REPORT_DATE" ] && continue
-  [ "$date" \< "$START_DATE" ] && continue
-  DATES=$((DATES + 1))
-  for file in "$date_dir"/*.json; do
+sessions_of() {
+  local file hash
+  for file in "$1"/*.json; do
     [ -f "$file" ] || continue
     hash=${file##*/}; hash=${hash%.json}
     case "$hash" in *[!0-9a-f]*) continue ;; esac
     [ "${#hash}" -eq 12 ] || continue
-    record=$(jq -ce 'select(type == "object")' "$file" 2>/dev/null) || {
-      SESSIONS=$((SESSIONS + 1))
-      [ "$date" != "$REPORT_DATE" ] || UNMEASURED=$((UNMEASURED + 1))
-      continue
-    }
-    status=$(jq -r 'if has("error") or .skipped == "below_noise_gate" or (.findings | type) != "array" then "skip" else "triaged" end' <<< "$record")
-    [ "$status" = triaged ] || continue
-    SESSIONS=$((SESSIONS + 1))
-    has_procedures=$(jq -r '(.procedures | type) == "array"' <<< "$record")
-    if [ "$has_procedures" != true ]; then
-      [ "$date" != "$REPORT_DATE" ] || UNMEASURED=$((UNMEASURED + 1))
-      continue
-    fi
-    project=$(jq -r 'if (.project | type) == "string" then .project else "" end' <<< "$record")
-    source=$(source_for "$hash" "$date_dir")
-    items=$(jq -r --arg date "$date" --arg hash "$hash" --arg project "$project" --arg source "$source" '
-      def clean: tostring | gsub("[[:cntrl:]]"; " ") | gsub(" +"; " ") | gsub("^ +| +$"; "");
-      .procedures[:5][]?
-      | select(type == "object"
-        and (.name | type == "string" and length > 0 and length <= 48 and test("^[a-z0-9]+(-[a-z0-9]+)*$"))
-        and (.goal | type == "string" and length > 0)
-        and (.steps | type == "array" and length >= 2 and length <= 6 and all(.[]; type == "string" and length > 0))
-        and (.times | type == "number" and floor == . and . >= 1)
-        and (.quote | type == "string" and length > 0))
-      | [ $date, $hash, $project, $source, (.name | clean | .[0:48]), (.times | tostring),
-          (.goal | clean | .[0:140]), ([.steps[] | clean | .[0:120]] | join(" ; ")),
-          (.quote | clean | .[0:200]) ] | @tsv' <<< "$record" 2>/dev/null) || items=""
-    [ -z "$items" ] && continue
-    count=$(printf '%s\n' "$items" | awk 'NF { n++ } END { print n+0 }')
-    ROWS=$((ROWS + count))
-    BODY="${BODY}${items}
-"
+    jq -rs --arg h "$hash" "$SESSION_JQ" "$file" 2>/dev/null || printf 'S\t%s\tunmeasured\n' "$hash"
   done
-done
+}
 
-[ -d "$OUT_DIR" ] || { echo "procedures.sh: no output directory: $OUT_DIR" >&2; exit 1; }
-tmp=$(mktemp "$OUT.tmp.XXXXXX" 2>/dev/null) || { echo "procedures.sh: cannot create output temp in $OUT_DIR" >&2; exit 1; }
-if { printf '%s\n' "$HEADER"; [ -z "$BODY" ] || printf '%s' "$BODY"; } > "$tmp" && mv -f "$tmp" "$OUT"; then
-  printf 'procedures: rows=%s sessions=%s unmeasured=%s dates=%s\n' "$ROWS" "$SESSIONS" "$UNMEASURED" "$DATES"
+join_trusted() {
+  awk -F'\t' -v OFS='\t' -v date="$2" -v roll="$1/rollup.tsv" -v src="$1/sessions-source.txt" '
+    BEGIN {
+      while ((getline line < roll) > 0) {
+        split(line, a, "\t")
+        if (a[6] == "true" || a[20] == "yes") skip[a[1]] = 1
+        parent[a[1]] = a[7]
+      }
+      while ((getline line < src) > 0) { split(line, a, "\t"); if (!(a[1] in source)) source[a[1]] = a[2] }
+    }
+    ($2 in skip) { next }
+    $1 == "S" { print "S", date, $3 }
+    $1 == "R" { print "R", date, $2, $3, source[$2], parent[$2], $4, $5, $6, $7, $8 }'
+}
+
+ALL=$(
+  for date_dir in "$ROOT"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
+    [ -d "$date_dir" ] || continue
+    date=${date_dir##*/}
+    [ "$(pdate_shift "$date" 0 d 2>/dev/null)" = "$date" ] || continue
+    [ "$date" \> "$REPORT_DATE" ] && continue
+    [ "$date" \< "$START_DATE" ] && continue
+    printf 'D\t%s\n' "$date"
+    sessions_of "$date_dir" | join_trusted "$date_dir" "$date"
+  done
+)
+summary=$(printf '%s\n' "$ALL" | awk -F'\t' -v today="$REPORT_DATE" '
+  $1 == "D" { dates++ }
+  $1 == "S" { sessions++; if ($2 == today && $3 == "unmeasured") unmeasured++ }
+  $1 == "R" { rows++ }
+  END { printf "procedures: rows=%d sessions=%d unmeasured=%d dates=%d", rows, sessions, unmeasured, dates }')
+
+if { printf '%s\n' "$HEADER"; printf '%s\n' "$ALL" | awk '/^R\t/ { print substr($0, 3) }'; } > "$tmp" && mv -f "$tmp" "$OUT"; then
+  printf '%s\n' "$summary"
   exit 0
 fi
-rm -f "$tmp"
 echo "procedures.sh: could not write $OUT" >&2
 exit 1

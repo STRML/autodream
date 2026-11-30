@@ -45,8 +45,8 @@ write_finding "$T/findings/2026-11-27" "$(h 7)" "$(jq -cn '{findings:[],procedur
 run_procedures "$today" > "$T/output" 2> "$T/err"; rc=$?
 assert_eq "$rc" "0" "hostile field text is bounded and escaped"
 assert_eq "$(awk -F '\t' -v h="$(h 7)" '$2 == h { n++ } END { print n+0 }' "$T/findings/$today/procedures.tsv")" "5" "no more than five procedures per session"
-assert_eq "$(awk -F '\t' 'NF != 9 { n++ } END { print n+0 }' "$T/findings/$today/procedures.tsv")" "0" "tabs and newlines cannot forge columns"
-assert_eq "$(awk -F '\t' 'length($5)>48 || length($7)>140 || length($8)>800 || length($9)>200 { n++ } END { print n+0 }' "$T/findings/$today/procedures.tsv")" "0" "schema string limits are reapplied"
+assert_eq "$(awk -F '\t' 'NF != 10 { n++ } END { print n+0 }' "$T/findings/$today/procedures.tsv")" "0" "tabs and newlines cannot forge columns"
+assert_eq "$(awk -F '\t' 'length($6)>48 || length($8)>140 || length($9)>800 || length($10)>200 { n++ } END { print n+0 }' "$T/findings/$today/procedures.tsv")" "0" "schema string limits are reapplied"
 
 echo "# malformed JSON is skipped and counted as an unmeasured session"
 printf '{bad json' > "$T/findings/$today/$(h 8).json"
@@ -81,6 +81,31 @@ printf 'stale\n' > "$T/findings/$today/procedures.tsv"
 run_procedures "$today" > "$T/output" 2> "$T/err"; rc=$?
 assert_eq "$rc" "0" "fresh output replaces the stale file"
 assert_nogrep "$T/findings/$today/procedures.tsv" '^stale$' "stale rows cannot survive"
+
+echo "# rollup facts of the row's own date: parent joined, eval sandbox and advisor rows dropped"
+rm -rf "$T/findings"
+past="$T/findings/2026-11-27"
+one='{"findings":[],"procedures":[{"name":"sync-db","goal":"g","steps":["a","b"],"times":1,"quote":"q"}]}'
+for n in 21 22 23 24; do write_finding "$past" "$(h $n)" "$one"; done
+mkdir -p "$T/findings/$today"
+row(){ printf '%s\ttriaged\tp\tclaude\tfalse\t%s\t%s\t\t\t\t\t\t\t\t\t\t\t\t\t%s\n' "$1" "$2" "$3" "$4"; }
+{ row "$(h 21)" false "" no; row "$(h 22)" false "$(h 21)" no; row "$(h 23)" true "" no; row "$(h 24)" false "" yes; } > "$past/rollup.tsv"
+run_procedures "$today" > "$T/output" 2> "$T/err"
+assert_grep "$T/output" 'rows=2 sessions=2' "advisor and eval-sandbox sessions are dropped"
+assert_eq "$(awk -F '\t' -v h="$(h 22)" '$2 == h { print $5 }' "$T/findings/$today/procedures.tsv")" "$(h 21)" "a past worker carries its parent"
+
+echo "# the cap counts valid items only, and a partial chunked session is unmeasured but keeps its rows"
+write_finding "$T/findings/$today" "$(h 31)" "$(jq -cn '{findings:[],procedures:([range(0;5)|{}] + [{name:"late-valid",goal:"g",steps:["a","b"],times:1,quote:"q"}])}')"
+write_finding "$T/findings/$today" "$(h 32)" '{"findings":[],"procedures_partial":true,"procedures":[{"name":"kept-row","goal":"g","steps":["a","b"],"times":1,"quote":"q"}]}'
+run_procedures "$today" > "$T/output" 2> "$T/err"
+assert_grep "$T/findings/$today/procedures.tsv" 'late-valid' "a valid item after five invalid ones survives"
+assert_grep "$T/findings/$today/procedures.tsv" 'kept-row' "a partial session keeps its rows"
+assert_grep "$T/output" 'unmeasured=1' "and is counted as unmeasured"
+
+echo "# a citation to a past session in the procedure table resolves"
+printf 'evidence %s\nunknown %s\n' "$(h 21)" "$(h 99)" > "$T/report.md"
+/bin/bash "$REPO/bin/citation-check.sh" "$T/report.md" "$T/findings/$today" > "$T/cite" 2>&1
+assert_grep "$T/cite" 'citations_unresolved: 1' "only the unknown hash is unresolved"
 
 printf '\npassed: %s   failed: %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

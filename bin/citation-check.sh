@@ -31,7 +31,9 @@ for h in $hashes; do
   total=$((total + 1))
   f="$fdir/$h.json"
   if [ ! -s "$f" ]; then
-    if printf '%s\n' "$session_paths" | grep -qF "$h" 2>/dev/null; then
+    if awk -F'\t' -v h="$h" 'NR > 1 && $2 == h { found = 1 } END { exit !found }' "$fdir/procedures.tsv" 2>/dev/null; then
+      :
+    elif printf '%s\n' "$session_paths" | grep -qF "$h" 2>/dev/null; then
       by_path=$((by_path + 1))
     else
       mark_unresolved "$h"
