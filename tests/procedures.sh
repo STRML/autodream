@@ -92,6 +92,7 @@ row(){ printf '%s\ttriaged\tp\tclaude\tfalse\t%s\t%s\t\t\t\t\t\t\t\t\t\t\t\t\t%s
 { row "$(h 21)" false "" no; row "$(h 22)" false "$(h 21)" no; row "$(h 23)" true "" no; row "$(h 24)" false "" yes; } > "$past/rollup.tsv"
 run_procedures "$today" > "$T/output" 2> "$T/err"
 assert_grep "$T/output" 'rows=2 sessions=2' "advisor and eval-sandbox sessions are dropped"
+assert_grep "$T/output" 'dates=2 unfiltered=1' "a date without a rollup is named unfiltered"
 assert_eq "$(awk -F '\t' -v h="$(h 22)" '$2 == h { print $5 }' "$T/findings/$today/procedures.tsv")" "$(h 21)" "a past worker carries its parent"
 
 echo "# the cap counts valid items only, and a partial chunked session is unmeasured but keeps its rows"

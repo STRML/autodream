@@ -77,15 +77,17 @@ ALL=$(
     [ "$(pdate_shift "$date" 0 d 2>/dev/null)" = "$date" ] || continue
     [ "$date" \> "$REPORT_DATE" ] && continue
     [ "$date" \< "$START_DATE" ] && continue
-    printf 'D\t%s\n' "$date"
+    facts=measured
+    [ -s "$date_dir/rollup.tsv" ] || facts=unfiltered
+    printf 'D\t%s\t%s\n' "$date" "$facts"
     sessions_of "$date_dir" | join_trusted "$date_dir" "$date"
   done
 )
 summary=$(printf '%s\n' "$ALL" | awk -F'\t' -v today="$REPORT_DATE" '
-  $1 == "D" { dates++ }
+  $1 == "D" { dates++; if ($3 == "unfiltered") unfiltered++ }
   $1 == "S" { sessions++; if ($2 == today && $3 == "unmeasured") unmeasured++ }
   $1 == "R" { rows++ }
-  END { printf "procedures: rows=%d sessions=%d unmeasured=%d dates=%d", rows, sessions, unmeasured, dates }')
+  END { printf "procedures: rows=%d sessions=%d unmeasured=%d dates=%d unfiltered=%d", rows, sessions, unmeasured, dates, unfiltered }')
 
 if { printf '%s\n' "$HEADER"; printf '%s\n' "$ALL" | awk '/^R\t/ { print substr($0, 3) }'; } > "$tmp" && mv -f "$tmp" "$OUT"; then
   printf '%s\n' "$summary"
