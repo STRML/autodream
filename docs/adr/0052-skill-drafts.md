@@ -8,11 +8,15 @@ The procedure rollup proposes recurring work for a skill. Preparing a draft duri
 
 ## Decision
 
-L2 emits candidates as a structured trailer. After delivering a complete report, the runner writes the candidate file with one rename. A rebuild retires the previous candidate file before it runs. A missing procedure measurement leaves the candidate file available for inspection and suppresses draft workers.
+L2 emits candidates as a structured trailer. After delivering a complete report, the runner writes the candidate file with one rename. A rebuild retires the previous candidate file when it moves the old report aside or publishes a no-sessions stub. Drafting runs after delivery, notifications, archiving, and triage. A missing procedure measurement leaves the candidate file available for inspection and suppresses draft workers.
 
-The helper resolves date and hash pairs through each day's runner-owned `sessions.txt`. Before L1 runs, the runner snapshots the ledger digests for the 14-day evidence window in memory. Drafting refuses a ledger if its bytes changed in the meantime. Each candidate gets at most three transcript slims and one worker. The helper requires the L1 confinement probe and the Claude engine prefix before it launches the worker. The worker writes JSON in its own stage. The helper validates the answer, checks script syntax without executing it, and creates a separate directory for publication.
+The helper resolves date and hash pairs through each day's runner-owned `sessions.txt` and looks up the harness in `sessions-source.txt`. Before L1 runs, the runner snapshots both ledger digests for the 14-day evidence window. Drafting refuses a ledger if its bytes changed. The helper normalizes through the source adapter when required, applies the evidence day's session window, and slims each of up to three transcripts to 256 KiB. Each candidate gets at most one worker, which requires the L1 confinement probe and the Claude engine prefix. A confinement refusal counts as a failure and stops the batch. The worker writes JSON in its own stage. The helper validates the answer, checks script syntax without executing it, and creates a separate directory for publication.
 
-The drafts root sits outside the harness skill roots. A lock serializes writes, stage cleanup, and drops. Initial publication renames the staged directory. Replacing a nonempty draft uses an atomic directory exchange on macOS or Linux. If exchange fails, the old draft stays in place. Hidden staging directories are omitted from listings and cleared on the next build.
+The drafts root sits outside the harness skill roots. Global drafts use the skill name as their directory key. Repository drafts append `--<scope>`. A scope outside the skill name grammar uses a tilde followed by its SHA-256 digest. Listings show the directory key and original scope. A lock covers publication, stage cleanup, and drops. A drop returns exit 2 if the lock is busy. Initial publication renames the staged directory. Replacing a nonempty draft uses an atomic directory exchange on macOS or Linux, which preserves the old draft if the exchange fails. Each hidden stage records its owner's PID and start time. Cleanup removes a stage only when its PID is no longer present.
+
+## Transcript window
+
+Each evidence transcript is cut to its day, then to 240 head lines and 200 tail lines of 2,500 characters. On two real transcripts (24 MB and 11 MB) this kept both ends under 256 KB. The middle of a longer session is still elided, so a procedure only seen there reaches the worker through the candidate steps alone.
 
 ## Consequences
 

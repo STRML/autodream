@@ -38,12 +38,16 @@ AUTODREAM_REPORT_END
 AUTODREAM_PINS_BEGIN        (optional)
 {"project":...,"title":...,"body":...,"kind":...}     one JSON object per line
 AUTODREAM_PINS_END
+AUTODREAM_SKILLS_BEGIN
+{"name":...,"trigger":...,"scope":...,"evidence":...,"steps":...,"script":...}
+AUTODREAM_SKILLS_END
 report: <path>
 <3-line summary>
 ```
 
 - Delivery means a capture with the sentinel. The report is everything before the LAST sentinel; a capture without one is kept as a degraded report, moved aside as `.partial-<epoch>`, and retried. The open-questions marker alone is not proof of completion.
 - Pins come only from a closed block after the last sentinel, so a report that quotes the markers cannot inject one, and a block cut off before its END line proposes nothing. `apply-pins.sh` still validates every line against the authorization list fixed before any model ran.
+- The skill block follows any pins and precedes the report path line. Omit it only when there are no qualifying candidates. An unclosed or repeated trailer block, or a trailer block in a capture with two or more sentinels, leaves skill drafts unmeasured.
 - The run exits 0 only for a validated delivery (sentinel plus marker); otherwise the aggregator's own non-zero status, else 1, so the launchd job sees a night that produced nothing.
 
 ## a citation is any standalone 12-hex token, so a stray token is a false alarm and never a false all-clear
@@ -245,7 +249,7 @@ Status: accepted · Date: 2026-11-22 · Code: `bin/run.sh` (`run()`: `L2_ATTEMPT
 
 ### Context
 - `L2_ATTEMPTED` separates a fresh run that actually spawned the aggregator from the legacy short-circuits (the idempotency guard and the COUNT=0 stub both return before L2). `L2_DELIVERED` flips to 1 only when an attempt's capture carried the `AUTODREAM_REPORT_END` sentinel. Both default to 0 so the move-aside can tell "this run confirmed delivery" from "this run never reached L2": a marker-bearing report left by an earlier night must not be read as this run's output.
-- The sentinel is the completion gate: everything before the LAST occurrence is the report body, and a capture without one is a degraded report whether or not it has the open-questions marker, because the marker alone cannot prove the output reached the end. Both writes are staged to a `.tmp` and renamed so a half-staged file never lands at `$REPORT_PATH`. Lines after the sentinel (pin block, report path, summary) are appended to the run log so a stripped capture never loses them.
+- The sentinel is the completion gate: everything before the LAST occurrence is the report body, and a capture without one is a degraded report whether or not it has the open-questions marker, because the marker alone cannot prove the output reached the end. Both writes are staged to a `.tmp` and renamed so a half-staged file never lands at `$REPORT_PATH`. Lines after the sentinel (pin block, skill block, report path, summary) are appended to the run log so a stripped capture never loses them.
 - The loop breaks only on a sentinel-validated capture that also carries the marker; a degraded capture never satisfies it.
 - Only a sentinel-validated report counts as delivered; a degraded capture that could not be moved aside also leaves a file at the path and must not be reported as ready.
 - The exit status uses the same pair as the partial move-aside, the run-outcome write, the stale-copy drop and dream triage (`L2_DELIVERED` and `report_complete`). The pins and consume gates test `report_complete` plus `CONSUME_SAFE` / `PINS_SAFE` and not `L2_DELIVERED`: they depend on the move-aside having removed a degraded capture. A degraded night can leave the aggregator's own exit code at 0, which would tell the launchd job (the only watcher an unattended run has) that the night produced a usable report when it produced none. Anything short of validated keeps the aggregator's non-zero status, else 1.

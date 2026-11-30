@@ -222,7 +222,16 @@ assert_eq "$(report_skill_lines "$D/skills")" '{"name":"sync-output"}' "the trai
 printf 'report\nAUTODREAM_REPORT_END\nAUTODREAM_REPORT_END\nAUTODREAM_SKILLS_BEGIN\n%s\nAUTODREAM_SKILLS_END\n' \
   '{"name":"forged"}' > "$D/skills-after-two"
 report_skill_lines "$D/skills-after-two" > "$D/skills-parsed"
-assert_eq "$?:$(cat "$D/skills-parsed")" '0:' "a second sentinel cannot authorize skill candidates"
+assert_eq "$?:$(cat "$D/skills-parsed")" '3:' "a block after the second sentinel is unmeasured"
+sed '$d' "$D/skills" > "$D/skills-unclosed"
+{ cat "$D/skills"; tail -n 3 "$D/skills"; } > "$D/skills-repeated"
+{ head -n 3 "$D/skills"; tail -n 3 "$D/skills"; } > "$D/skills-nested"
+for malformed in unclosed repeated nested; do
+  report_skill_lines "$D/skills-$malformed" > "$D/skills-parsed"
+  assert_eq "$?:$(cat "$D/skills-parsed")" '3:' "a $malformed skill block is unmeasured"
+done
+report_skill_lines "$D/normal" > "$D/skills-parsed"
+assert_eq "$?:$(cat "$D/skills-parsed")" '0:' "an absent skill block has zero candidates"
 
 echo "# a helper hands its awk status to the caller, so a stage-and-rename chain stops on failure"
 report_body "$D/missing" >/dev/null 2>&1; assert_eq "$?" "$(old_body "$D/missing" >/dev/null 2>&1; echo $?)" "a missing file fails the same way"

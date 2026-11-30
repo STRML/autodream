@@ -46,8 +46,13 @@ if [ "$line1" = AUTODREAM_SKILL_DRAFT ]; then
   count=$(jq -er '.transcripts | length' <<< "$request") || exit 1
   jq -er '.transcripts[].path' <<< "$request" | while IFS= read -r path; do
     [ -s "$path" ] && [ "$(wc -c < "$path")" -le 262144 ] || exit 1
+    if [ -n "${MOCK_DRAFT_EVIDENCE:-}" ]; then cat "$path" >> "$MOCK_DRAFT_EVIDENCE"; fi
   done || exit 1
   printf '%s %s %s\n' "$name" "$count" "$req_model" >> "$MOCK_DRAFT_LOG"
+  if [ -n "${MOCK_DRAFT_GATE:-}" ]; then
+    touch "$MOCK_DRAFT_GATE.ready"
+    while [ ! -f "$MOCK_DRAFT_GATE" ]; do sleep 0.02; done
+  fi
   case "${MOCK_DRAFT_MODE:-good}" in
     timeout) sleep 4; exit 0 ;;
     failure) printf '{}' > "$line2"; exit 7 ;;
@@ -404,6 +409,7 @@ else
   fi
   case "${MOCK_SKILL_BLOCK:-}" in
     trailer) skill_block ;;
+    repeated) skill_block; skill_block ;;
     second) printf 'AUTODREAM_REPORT_END\n'; skill_block ;;
     unclosed) printf 'AUTODREAM_SKILLS_BEGIN\n%s\n' "$MOCK_SKILL_LINES" ;;
   esac

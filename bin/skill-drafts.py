@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 
 
@@ -25,6 +26,9 @@ CLAUDE = Path(os.environ.get("CLAUDE_SKILLS_DIR", HOME / ".claude/skills"))
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 HASH = re.compile(r"[0-9a-f]{12}")
+SCOPE_DIGEST = re.compile(r"~[0-9a-f]{64}")
+STAGE_NAME = re.compile(r"\.stage-([1-9][0-9]*)-[0-9]+-[a-z0-9_]+")
+PROCESS_STARTED = time.time_ns()
 FILE_PATH = re.compile(r"SKILL\.md|scripts/[a-z0-9][a-z0-9._-]*|references/[a-z0-9][a-z0-9._-]*\.md")
 FRONTMATTER = re.compile(r"\A---\r?\n[\s\S]+?\r?\n---(?:\r?\n|\Z)")
 BYPASS = ("dangerouslyDisableSandbox", "--dangerously-skip-permissions", "bypassPermissions")
@@ -48,6 +52,16 @@ while IFS= read -r path || [ -n "$path" ]; do
     printf '%s\\0%s\\0' "$hash" "$path"
 done
 """
+NORMALIZE_SOURCE = """
+. "$1" || exit 1
+if ! _adapter_ok "$2"; then
+    printf 'unknown or unavailable evidence source: %s\\n' "$2" >&2
+    exit 1
+fi
+if [ "$(adapter_manifest_get "$2" '.normalize')" = true ]; then
+    adapter_run "$2" normalize "$3" "$4" && [ -s "$4" ]
+fi
+"""
 
 
 class Unconfined(Exception):
@@ -56,6 +70,28 @@ class Unconfined(Exception):
 
 def valid_name(value):
     return isinstance(value, str) and len(value) <= 48 and bool(NAME.fullmatch(value))
+
+
+def valid_scope(value):
+    return (
+        isinstance(value, str) and bool(value.strip()) and value not in (".", "..")
+        and not any(char in "/\\" or ord(char) < 32 or ord(char) == 127 or 0xD800 <= ord(char) <= 0xDFFF
+                    for char in value)
+    )
+
+
+def draft_key(name, scope):
+    if scope == "global":
+        return name
+    suffix = scope if valid_name(scope) else "~" + hashlib.sha256(scope.encode("utf-8")).hexdigest()
+    return f"{name}--{suffix}"
+
+
+def valid_draft_key(value):
+    name, separator, scope = value.partition("--")
+    return valid_name(name) and (not separator or (
+        scope != "global" and (valid_name(scope) or bool(SCOPE_DIGEST.fullmatch(scope)))
+    ))
 
 
 def valid_date(value):
@@ -99,9 +135,7 @@ def read_candidate(raw):
     trigger, scope, script = (candidate[key] for key in ("trigger", "scope", "script"))
     if not isinstance(trigger, str) or not trigger.strip() or len(trigger) > 300:
         raise ValueError("candidate trigger")
-    if not isinstance(scope, str) or not scope.strip() or scope in (".", ".."):
-        raise ValueError("candidate scope")
-    if any(char in "/\\" or ord(char) < 32 or ord(char) == 127 for char in scope):
+    if not valid_scope(scope):
         raise ValueError("candidate scope")
     if script is not None and (not isinstance(script, str) or len(script) > 300):
         raise ValueError("candidate script")
@@ -160,21 +194,31 @@ def support(name):
     return installed if installed.is_file() else BIN / name
 
 
-def worklist(day):
+def ledger_bytes(folder, name, expected):
+    with regular_file(folder / name) as source:
+        data = source.read()
+    if expected is not None and hashlib.sha256(data).hexdigest() != expected:
+        raise OSError(f"{name} differs from the runner snapshot")
+    return data
+
+
+def worklist(day, snapshots):
     folder = STATE / "findings" / day
     if folder.is_symlink():
         raise OSError("session worklist directory is a symlink")
     command = ["/bin/bash", "-c", HASH_WORKLIST, "skill-drafts", BIN / "lib-project.sh"]
-    snapshot = os.environ.get("AUTODREAM_SKILL_SESSION_LEDGERS")
-    with regular_file(folder / "sessions.txt") as source:
-        if snapshot is None:
-            raw = subprocess.check_output(command, stdin=source)
-        else:
-            trusted = dict(line.split("\t", 1) for line in snapshot.splitlines())
-            work = source.read()
-            if hashlib.sha256(work).hexdigest() != trusted.get(day):
-                raise OSError("session worklist differs from the runner snapshot")
-            raw = subprocess.check_output(command, input=work)
+    if snapshots is not None and day not in snapshots:
+        raise OSError(f"no runner snapshot for {day}")
+    expected_work, expected_sources = snapshots[day] if snapshots is not None else (None, None)
+    work = ledger_bytes(folder, "sessions.txt", expected_work)
+    raw = subprocess.check_output(command, input=work)
+    source_map = ledger_bytes(folder, "sessions-source.txt", expected_sources)
+    sources = {}
+    for line in source_map.decode("ascii").splitlines():
+        digest, source = line.split("\t")
+        if digest in sources:
+            raise ValueError("duplicate hash in sessions-source.txt")
+        sources[digest] = source
     paths = {}
     entries = raw.split(b"\0")
     for key, value in zip(entries[::2], entries[1::2]):
@@ -183,26 +227,30 @@ def worklist(day):
             paths[digest] = None
         else:
             paths[digest] = path
-    return paths
+    return paths, sources
 
 
-def resolve_evidence(candidate, ledgers, counts):
+def resolve_evidence(candidate, ledgers, snapshots, counts):
     resolved = []
     seen = set()
     for item in candidate["evidence"]:
         day, digest = item["date"], item["hash"]
         if day not in ledgers:
             try:
-                ledgers[day] = worklist(day)
-            except (OSError, subprocess.CalledProcessError):
-                ledgers[day] = None
-        if ledgers[day] is None:
-            raise OSError(f"sessions.txt could not be read for {day}")
-        path = ledgers[day].get(digest)
+                ledgers[day] = worklist(day, snapshots)
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                ledgers[day] = error
+        if isinstance(ledgers[day], Exception):
+            raise OSError(f"session ledgers could not be read for {day}: {ledgers[day]}")
+        paths, sources = ledgers[day]
+        path = paths.get(digest)
         if path is None or not path.is_absolute() or path.is_symlink() or not path.is_file():
             counts["unresolved"] += 1
         elif (day, digest) not in seen:
-            resolved.append((item, path))
+            source = sources.get(digest)
+            if not source:
+                raise ValueError(f"missing source for {day}/{digest}")
+            resolved.append((item, path, source))
             seen.add((day, digest))
     return resolved
 
@@ -222,24 +270,38 @@ def draft_root(create=False):
 
 
 @contextlib.contextmanager
-def draft_lock(root):
+def draft_lock(root, blocking=True):
     fd = os.open(root / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(fd, "rb") as lock:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError("draft lock is not a regular file")
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise OSError("draft store is busy publishing or cleaning stages; retry --drop") from error
         yield
+
+
+def stage_owner_gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (PermissionError, OverflowError):
+        pass
+    return False
 
 
 def clean_stages(root):
     for path in root.glob(".stage-*"):
-        if path.is_dir() and not path.is_symlink():
+        match = STAGE_NAME.fullmatch(path.name)
+        if match and not path.is_symlink() and path.is_dir() and stage_owner_gone(int(match[1])):
             shutil.rmtree(path)
 
 
 @contextlib.contextmanager
 def draft_stage(root):
-    stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=root))
+    stage = Path(tempfile.mkdtemp(prefix=f".stage-{os.getpid()}-{PROCESS_STARTED}-", dir=root))
     try:
         yield stage
     finally:
@@ -263,9 +325,9 @@ def evidence_ids(items):
     return {(item["date"], item["hash"]) for item in items}
 
 
-def unchanged(destination, evidence):
+def unchanged(destination, candidate, evidence):
     manifest = read_manifest(destination)
-    if manifest is None or manifest.get("name") != destination.name:
+    if manifest is None or any(manifest.get(key) != candidate[key] for key in ("name", "scope")):
         return False
     skill = destination / "SKILL.md"
     if not skill.is_file() or skill.is_symlink():
@@ -330,13 +392,38 @@ def engine_prefix(confiner, tool, stage):
     return prefix
 
 
+def day_evidence(work, path, source, day):
+    normalized = work / "normalized.jsonl"
+    subprocess.run(
+        ["/bin/bash", "-c", NORMALIZE_SOURCE, "skill-drafts", BIN / "adapters.sh",
+         source, path, normalized], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    )
+    if normalized.is_file():
+        path = normalized
+    next_day = datetime.date.fromisoformat(day) + datetime.timedelta(days=1)
+    window = ["/bin/bash", support("session-window.sh")]
+    bounds = subprocess.check_output([*window, "bounds", day, str(next_day)]).decode("ascii").split()
+    sliced = work / "day.jsonl"
+    result = subprocess.run([*window, "day-file", path, *bounds, sliced], stdin=subprocess.DEVNULL)
+    if result.returncode == 1:
+        return path
+    result.check_returncode()
+    if not sliced.is_file() or not sliced.stat().st_size:
+        raise OSError("session window produced no evidence")
+    return sliced
+
+
 def slim_evidence(stage, resolved):
     transcripts = []
     env = dict(os.environ, AUTODREAM_SLIM_CAP=str(TOTAL_LIMIT - 256),
-               AUTODREAM_SLIM_MAXLINE="400", AUTODREAM_SLIM_FULL="0")
-    for index, (item, path) in enumerate(resolved[:3], 1):
+               AUTODREAM_SLIM_MAXLINE="2500", AUTODREAM_SLIM_FULL="0", AUTODREAM_SLIM_RESHAPE="1",
+               AUTODREAM_SLIM_HEAD="240", AUTODREAM_SLIM_TAIL="200",
+               AUTODREAM_SLIM_TOOLRESULT="600", AUTODREAM_SLIM_THINKING="800")
+    for index, (item, path, source) in enumerate(resolved[:3], 1):
         slim = stage / f"transcript-{index}.jsonl"
-        subprocess.run(["/bin/bash", support("slim-transcript.sh"), path, slim], env=env, check=True)
+        with tempfile.TemporaryDirectory(dir=stage.parent) as work:
+            dayfile = day_evidence(Path(work), path, source, item["date"])
+            subprocess.run(["/bin/bash", support("slim-transcript.sh"), dayfile, slim], env=env, check=True)
         if not slim.is_file() or not 0 < slim.stat().st_size <= TOTAL_LIMIT:
             raise ValueError("slim transcript is empty or exceeds 256 KiB")
         transcripts.append(dict(item, path=str(slim)))
@@ -404,7 +491,7 @@ def replace_draft(staged, destination):
         raise OSError(error, os.strerror(error))
 
 
-def publish(stage, contents, destination, candidate, evidence, day, model):
+def prepare_draft(stage, contents, candidate, evidence, day, model):
     staged = stage / "publish"
     cache = stage / "pycache"
     staged.mkdir()
@@ -419,7 +506,7 @@ def publish(stage, contents, destination, candidate, evidence, day, model):
     manifest.update(evidence=evidence, report_date=day, model=model,
                     drafted_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
     (staged / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    replace_draft(staged, destination)
+    return staged
 
 
 def print_summary(counts):
@@ -442,6 +529,10 @@ def draft_candidates(root, rows, day, limit, counts):
     if seconds < 1:
         raise ValueError("draft timeout must be positive")
     ledgers = {}
+    snapshot = os.environ.get("AUTODREAM_SKILL_SESSION_LEDGERS")
+    snapshots = None if snapshot is None else {
+        key: (work, sources) for key, work, sources in (line.split("\t") for line in snapshot.splitlines())
+    }
     confiner = support("l1-confine.sh")
     tool = None
     attempts = 0
@@ -459,13 +550,13 @@ def draft_candidates(root, rows, day, limit, counts):
             skip(counts, "declined")
             continue
         try:
-            resolved = resolve_evidence(candidate, ledgers, counts)
+            resolved = resolve_evidence(candidate, ledgers, snapshots, counts)
             if not resolved:
                 skip(counts, "no_evidence")
                 continue
-            evidence = [item for item, _ in resolved]
-            destination = root / name
-            if unchanged(destination, evidence):
+            evidence = [item for item, _, _ in resolved]
+            destination = root / draft_key(name, candidate["scope"])
+            if unchanged(destination, candidate, evidence):
                 skip(counts, "unchanged")
                 continue
             attempts += 1
@@ -477,8 +568,16 @@ def draft_candidates(root, rows, day, limit, counts):
                 prefix = engine_prefix(confiner, tool, worker)
                 transcripts = slim_evidence(worker, resolved)
                 contents = worker_answer(prefix, worker, candidate, transcripts, model, seconds)
-                publish(stage, contents, destination, candidate, evidence, day, model)
-            counts["written"] += 1
+                staged = prepare_draft(stage, contents, candidate, evidence, day, model)
+                with draft_lock(root):
+                    if unchanged(destination, candidate, evidence):
+                        skip(counts, "unchanged")
+                    else:
+                        replace_draft(staged, destination)
+                        counts["written"] += 1
+        except Unconfined:
+            counts["failed"] += 1
+            raise
         except (OSError, ValueError, RecursionError, subprocess.CalledProcessError) as error:
             print(f"WARNING: skill-drafts: {name}: {error}", file=sys.stderr)
             counts["failed"] += 1
@@ -516,12 +615,11 @@ def build(day):
         if root.exists():
             with draft_lock(root):
                 clean_stages(root)
-                if rows and limit:
-                    draft_candidates(root, rows, day, limit, counts)
+            if rows and limit:
+                draft_candidates(root, rows, day, limit, counts)
     except Unconfined as error:
         print(f"skill-drafts: {error}", file=sys.stderr)
         print("skill_drafts: unconfined")
-        return
     except OSError as error:
         print(f"skill-drafts: {error}", file=sys.stderr)
         counts["failed"] += min(limit, len(rows))
@@ -533,23 +631,26 @@ def list_drafts():
     if not root.exists():
         return
     for folder in sorted(root.iterdir()):
-        if not valid_name(folder.name):
+        if not valid_draft_key(folder.name):
             continue
         manifest = read_manifest(folder)
         skill = folder / "SKILL.md"
-        if not manifest or manifest.get("name") != folder.name or skill.is_symlink() or not skill.is_file():
+        if not manifest or skill.is_symlink() or not skill.is_file():
+            continue
+        name, scope = manifest.get("name"), manifest.get("scope")
+        if not valid_name(name) or not valid_scope(scope) or draft_key(name, scope) != folder.name:
             continue
         day, trigger = manifest.get("report_date"), manifest.get("trigger")
         if valid_date(day) and isinstance(trigger, str):
-            print(f"{folder.name}\t{day}\t{' '.join(trigger.split())}")
+            print(f"{folder.name}\t{day}\t{' '.join(trigger.split())}\t{scope}")
 
 
-def drop_draft(name):
+def drop_draft(key):
     root = draft_root()
     if not root.exists():
         return
-    with draft_lock(root):
-        target = root / name
+    with draft_lock(root, blocking=False):
+        target = root / key
         if target.is_symlink() or (target.exists() and not target.is_dir()):
             raise OSError("refusing to drop a symlink or a non-directory")
         if target.exists():
@@ -561,12 +662,12 @@ def main(args):
     try:
         if args == ["--list"]:
             list_drafts()
-        elif len(args) == 2 and args[0] == "--drop" and valid_name(args[1]):
+        elif len(args) == 2 and args[0] == "--drop" and valid_draft_key(args[1]):
             drop_draft(args[1])
         elif len(args) == 1 and valid_date(args[0]):
             build(args[0])
         else:
-            print("usage: skill-drafts.sh DATE | --list | --drop NAME", file=sys.stderr)
+            print("usage: skill-drafts.sh DATE | --list | --drop DRAFT_KEY", file=sys.stderr)
             return 2
     except (OSError, ValueError) as error:
         print(f"skill-drafts: {error}", file=sys.stderr)

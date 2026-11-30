@@ -240,6 +240,26 @@ test_skill_candidate_prompt_reads_and_retires_drafts(){
   done
 }
 
+test_l2_skill_trailer_contract(){
+  local file ordered
+  for file in "$REPO/prompts/L2_SYSTEM.txt" "$REPO/docs/adr/0009-l2-aggregation.md"; do
+    ordered=$(awk '
+      { text = text " " $0 }
+      END { print (text ~ /AUTODREAM_PINS_END.*AUTODREAM_SKILLS_BEGIN.*AUTODREAM_SKILLS_END.*report: </) }
+    ' "$file")
+    assert_eq "$ordered" 1 "${file##*/} places the skill block between pins and the report line"
+    assert_grep "$file" 'only when there are no qualifying candidates' "${file##*/} states when the block may be omitted"
+  done
+}
+
+test_skill_candidate_prompt_resolves_default_state_path(){
+  local prompt="$REPO/prompts/SKILL_CANDIDATES.md" path
+  path=$(sed -n 's/^3\.[^`]*`\([^`]*\)`.*/\1/p' "$prompt")
+  assert_eq "$path" '${AUTODREAM_DIR:-$HOME/.claude/autodream}/skill-drafts/<name>/' "the draft path works without AUTODREAM_DIR"
+  assert_nogrep "$prompt" '\$AUTODREAM_DIR' "the prompt has no bare AUTODREAM_DIR references"
+  assert_grep "$prompt" '<name>--<scope>/' "the prompt shows the repository draft key"
+}
+
 model_arg(){ cat "$1/argv/arg7" 2>/dev/null; }
 model_flag(){ cat "$1/argv/arg6" 2>/dev/null; }
 
@@ -287,6 +307,8 @@ test_prompt_checks_for_work_in_flight_before_executing
 test_prompt_builds_or_records_skill_candidate_decisions
 test_skill_draft_prompt_limits_worker_authority
 test_skill_candidate_prompt_reads_and_retires_drafts
+test_l2_skill_trailer_contract
+test_skill_candidate_prompt_resolves_default_state_path
 test_missing_section_still_launches
 test_cap_is_all_or_nothing
 test_oversized_legacy_report_points_at_the_heading

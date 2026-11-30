@@ -16,7 +16,7 @@ setup() {
   export DREAMS_DIR="$SUITE_TMP/$1/dreams" MOCK_DRAFT_LOG="$SUITE_TMP/$1/calls"
   export AGENTS_SKILLS_DIR="$HOME/.agents/skills" CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
   export L1_CONFINE_TOOL=sandbox-exec AUTODREAM_SKILL_DRAFTS=1 AUTODREAM_SKILL_DRAFT_TIMEOUT=2
-  unset MOCK_DRAFT_ANSWER MOCK_DRAFT_MODE AUTODREAM_SKILL_DRAFTS_MAX
+  unset MOCK_DRAFT_ANSWER MOCK_DRAFT_MODE MOCK_DRAFT_EVIDENCE AUTODREAM_SKILL_DRAFTS_MAX
   fd="$AUTODREAM_DIR/findings/$day"
   rows="$fd/skill-candidates.jsonl"
   drafts="$AUTODREAM_DIR/skill-drafts"
@@ -28,6 +28,7 @@ setup() {
   printf '{"type":"user","message":{"content":"sync only the output files"}}\n' > "$transcript"
   hash=$(printf '%s' "$transcript" | shasum -a 1 | cut -c1-12)
   printf '%s\n' "$transcript" > "$AUTODREAM_DIR/findings/$past/sessions.txt"
+  printf '%s\tclaude\n' "$hash" > "$AUTODREAM_DIR/findings/$past/sessions-source.txt"
   candidate sync-output "$hash" > "$rows"
 }
 
@@ -61,6 +62,7 @@ shift 2
 [ "${MOCK_DRAFT_REFUSE:-0}" != 1 ] || exit 1
 if [ "$1" = /bin/sh ] && [ "$#" -eq 6 ]; then printf ok > "$5/in"; exit; fi
 [ "${MOCK_DRAFT_REFUSE_ENGINE:-0}" != 1 ] || exit 1
+if [ "${MOCK_DRAFT_REFUSE_AFTER_WRITE:-0}" = 1 ] && [ -s "$MOCK_DRAFT_LOG" ]; then exit 1; fi
 export MOCK_DRAFT_CONFINED=1
 exec "$@"
 EOF
@@ -79,6 +81,51 @@ test_unconfined() {
     grep -Fxq 'skill_drafts: unconfined' "$out" && no_worker && no_draft || return 1
   done
   MOCK_DRAFT_REFUSE_ENGINE=1 run && grep -Fxq 'skill_drafts: unconfined' "$out" && no_worker && no_draft
+}
+
+test_partial_confinement_counts() {
+  setup partial-confine
+  candidate another-skill "$hash" >> "$rows"
+  MOCK_DRAFT_REFUSE_AFTER_WRITE=1 run && stats 1 0 1 2 &&
+    grep -Fxq 'skill_drafts: unconfined' "$out" &&
+    [ -f "$drafts/sync-output/SKILL.md" ] && [ ! -e "$drafts/another-skill" ]
+}
+
+test_retains_command_after_long_metadata() {
+  setup long-metadata
+  jq -cn '{type:"assistant",metadata:("m"*3000),message:{role:"assistant",
+    content:[{type:"tool_use",name:"Bash",input:{command:((" "*2000)+"rsync LATE-COMMAND")}}]}}' > "$transcript"
+  AUTODREAM_SLIM_HEAD=1 AUTODREAM_SLIM_TAIL=1 AUTODREAM_SLIM_FULL=1 AUTODREAM_SLIM_CAP=1 \
+    AUTODREAM_SLIM_MAXLINE=1 AUTODREAM_SLIM_RESHAPE=0 AUTODREAM_SLIM_TOOLRESULT=1 AUTODREAM_SLIM_THINKING=1 \
+    MOCK_DRAFT_EVIDENCE="$out.evidence" run &&
+    stats 1 0 0 1 && grep -Fq 'rsync LATE-COMMAND' "$out.evidence" &&
+    ! grep -Fq '"metadata"' "$out.evidence"
+}
+
+test_normalizes_and_windows_evidence() {
+  setup evidence-window
+  printf '%s\tomp\n' "$hash" > "$AUTODREAM_DIR/findings/$past/sessions-source.txt"
+  printf '%s\n' \
+    '{"type":"session","id":"session","cwd":"/tmp/project"}' \
+    '{"type":"message","id":"before","timestamp":"2026-11-28T23:59:59Z","message":{"role":"user","content":"OUTSIDE-DAY"}}' \
+    '{"type":"message","id":"branch","parentId":"before","timestamp":"2026-11-29T12:00:00Z","message":{"role":"user","content":"OFF-BRANCH"}}' \
+    '{"type":"message","id":"kept","parentId":"before","timestamp":"2026-11-29T12:00:01Z","message":{"role":"user","content":"KEPT-TURN"}}' \
+    '{"type":"message","id":"after","parentId":"kept","timestamp":"2026-11-30T00:00:00Z","message":{"role":"user","content":"OUTSIDE-DAY"}}' > "$transcript"
+  TZ=UTC MOCK_DRAFT_EVIDENCE="$out.evidence" run &&
+    stats 1 0 0 1 && grep -Fq 'KEPT-TURN' "$out.evidence" &&
+    grep -Fq '"source":"omp"' "$out.evidence" && ! grep -Eq 'OUTSIDE-DAY|OFF-BRANCH' "$out.evidence"
+}
+
+test_bad_source_or_preprocessing_fails_closed() {
+  setup bad-source
+  local map="$AUTODREAM_DIR/findings/$past/sessions-source.txt" source
+  for source in '' unknown omp; do
+    printf '%s\t%s\n' "$hash" "$source" > "$map"
+    run && stats 0 0 1 1 && no_worker || return 1
+  done
+  printf '%s\tclaude\n' "$hash" > "$map"
+  printf '{"type":"user","timestamp":"2026-11-30T12:00:00Z","message":{"content":"other day"}}\n' > "$transcript"
+  TZ=UTC run && stats 0 0 1 1 && no_worker
 }
 
 test_unknown_evidence() {
@@ -119,6 +166,7 @@ test_worker_failure() {
   transcript="$transcript.new"
   hash=$(printf '%s' "$transcript" | shasum -a 1 | cut -c1-12)
   printf '%s\n' "$transcript" > "$AUTODREAM_DIR/findings/$past/sessions.txt"
+  printf '%s\tclaude\n' "$hash" > "$AUTODREAM_DIR/findings/$past/sessions-source.txt"
   candidate sync-output "$hash" > "$rows"
   answer '{"name":"sync-output","files":[{"path":"SKILL.md","content":"---\nname: sync-output\n---\nLinked answer\n"}]}'
   for mode in timeout failure empty linked; do
@@ -216,6 +264,7 @@ test_replace_evidence() {
   cp "$transcript" "$transcript.new"
   hash=$(printf '%s' "$transcript.new" | shasum -a 1 | cut -c1-12)
   printf '%s\n' "$transcript.new" >> "$AUTODREAM_DIR/findings/$past/sessions.txt"
+  printf '%s\tclaude\n' "$hash" >> "$AUTODREAM_DIR/findings/$past/sessions-source.txt"
   candidate sync-output "$hash" > "$rows"
   answer '{"name":"sync-output","files":[{"path":"SKILL.md","content":"---\nname: sync-output\n---\nReplacement\n"}]}'
   MOCK_DRAFT_MODE=failure run && stats 0 0 1 1 && [ "$(manifest_hash)" = "$before" ] || return 1
@@ -265,6 +314,52 @@ test_drop_refusals() {
   run && stats 1 0 0 1 && /bin/bash "$bin" --drop sync-output && no_draft
 }
 
+test_drop_while_building_and_publishing() {
+  setup live-stage
+  run && stats 1 0 0 1 || return 1
+  candidate another-skill "$hash" > "$rows"
+  export MOCK_DRAFT_GATE="$out.release" AUTODREAM_SKILL_DRAFT_TIMEOUT=10
+  /bin/bash "$bin" "$day" > "$out" 2> "$out.err" &
+  local pid=$! rc=0 n=0 bounded
+  bounded=$(command -v timeout || command -v gtimeout) || return 1
+  while [ ! -f "$MOCK_DRAFT_GATE.ready" ] && kill -0 "$pid" 2>/dev/null && [ "$n" -lt 150 ]; do
+    sleep 0.02; n=$((n + 1))
+  done
+  if [ ! -f "$MOCK_DRAFT_GATE.ready" ]; then rc=1
+  elif ! "$bounded" 1 /bin/bash "$bin" --drop sync-output || ! no_draft; then rc=1
+  elif ! AUTODREAM_SKILL_DRAFTS_MAX=0 "$bounded" 1 /bin/bash "$bin" "$day" > "$out.cleanup"; then rc=1
+  fi
+  touch "$MOCK_DRAFT_GATE"
+  wait "$pid" && [ "$rc" = 0 ] && stats 1 0 0 1 && [ -f "$drafts/another-skill/SKILL.md" ] || return 1
+  python3 -c '
+import fcntl, subprocess, sys
+with open(sys.argv[1]) as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    result = subprocess.run(["/bin/bash", sys.argv[2], "--drop", "another-skill"], capture_output=True, timeout=1)
+    assert result.returncode == 2 and b"publishing" in result.stderr, result
+' "$drafts/.lock" "$bin" && [ -f "$drafts/another-skill/SKILL.md" ]
+}
+
+test_same_name_in_distinct_scopes() {
+  setup scoped
+  {
+    candidate sync-output "$hash"
+    candidate sync-output "$hash" | jq -c '.scope = "my-repo"'
+    candidate sync-output "$hash" | jq -c '.scope = "My.Repo"'
+  } > "$rows"
+  run && stats 3 0 0 3 || return 1
+  [ "$(jq -r .scope "$drafts/sync-output/MANIFEST.json")" = global ] &&
+    [ "$(jq -r .scope "$drafts/sync-output--my-repo/MANIFEST.json")" = my-repo ] || return 1
+  local directory listing
+  listing=$(/bin/bash "$bin" --list) || return 1
+  directory=$(awk -F '\t' '$4 == "My.Repo" { print $1 }' <<< "$listing")
+  run && stats 0 3 0 3 && [ -n "$directory" ] &&
+    [ "$(cut -f1 <<< "$listing")" = "$(printf 'sync-output\nsync-output--my-repo\n%s' "$directory")" ] &&
+    /bin/bash "$bin" --drop "$directory" && [ ! -e "$drafts/$directory" ] &&
+    /bin/bash "$bin" --drop sync-output--my-repo &&
+    [ ! -e "$drafts/sync-output--my-repo" ] && [ -f "$drafts/sync-output/SKILL.md" ]
+}
+
 test_draft_stays_outside_harness_roots() {
   setup isolation
   run && stats 1 0 0 1 && [ -s "$drafts/sync-output/SKILL.md" ] || return 1
@@ -281,6 +376,7 @@ test_bounds_and_order() {
     printf '{"type":"user","message":{"content":"fixture %s"}}\n' "$n" > "$p"
     h=$(printf '%s' "$p" | shasum -a 1 | cut -c1-12)
     printf '%s\n' "$p" >> "$AUTODREAM_DIR/findings/$past/sessions.txt"
+    printf '%s\tclaude\n' "$h" >> "$AUTODREAM_DIR/findings/$past/sessions-source.txt"
     entries=$(jq -c --arg h "$h" --arg d "$past" '. + [{date:$d,hash:$h}]' <<< "$entries")
   done
   python3 -c 'import json; print("\n".join(json.dumps({"type":"user","message":{"content":"x"*550}}) for _ in range(800)))' >> "$transcript"
@@ -292,6 +388,10 @@ test_bounds_and_order() {
 
 run_case test_malformed_line
 run_case test_unconfined
+run_case test_partial_confinement_counts
+run_case test_retains_command_after_long_metadata
+run_case test_normalizes_and_windows_evidence
+run_case test_bad_source_or_preprocessing_fails_closed
 run_case test_unknown_evidence
 run_case test_unreadable_worklist
 run_case test_missing_or_linked_transcript
@@ -310,6 +410,8 @@ run_case test_replace_evidence
 run_case test_declined_or_installed
 run_case test_interrupted_stage
 run_case test_drop_refusals
+run_case test_drop_while_building_and_publishing
+run_case test_same_name_in_distinct_scopes
 run_case test_draft_stays_outside_harness_roots
 run_case test_bounds_and_order
 printf '\npassed: %s   failed: %s\n' "$pass" "$fail"
