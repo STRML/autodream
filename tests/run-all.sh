@@ -5258,7 +5258,7 @@ test_install_deploys_the_adapter_runtime(){
     || no "the adapters tree is reachable from the install target"
   local got
   got=$(cd "$target" && bash -c '. ./adapters.sh; adapters_list' 2>/dev/null)
-  assert_eq "$got" "$(printf 'claude\nomp')" "the installed runner resolves the claude and omp adapters"
+  assert_eq "$got" "$(printf 'agy\nclaude\ncodex\nomp')" "the installed runner resolves every shipped adapter"
   local osess="$T/o.jsonl"
   printf '%s\n%s\n%s\n' '{"type":"title","title":"t","v":1}' \
     '{"type":"session","id":"01a00000-0000-7000-8000-000000000001","cwd":"/tmp"}' \
