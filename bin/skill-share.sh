@@ -64,13 +64,15 @@ frontmatter=$(awk '
 ' "$skill_file")
 front_name=${frontmatter%%$'\t'*}
 front_description=${frontmatter#*$'\t'}
+front_description=" $front_description"
 front_description=${front_description%%[[:space:]]#*}
 front_name=${front_name%%[[:space:]]#*}
 front_name=${front_name%\"}; front_name=${front_name#\"}
 front_name=${front_name%\'}; front_name=${front_name#\'}
 [ "$front_name" != "$frontmatter" ] || { echo "skill-share: $skill_file has no frontmatter name" >&2; exit 1; }
 [ -n "$front_name" ] || { echo "skill-share: $skill_file has no frontmatter name" >&2; exit 1; }
-case "$front_description" in '""'|"''"|null|'~'|'#'*) front_description="" ;; esac
+letters=$(printf '%s' "$front_description" | tr -cd 'A-Za-z')
+case "$letters" in ''|null|Null|NULL) front_description="" ;; esac
 [ -n "$front_description" ] || { echo "skill-share: $skill_file has no frontmatter description" >&2; exit 1; }
 [ "$front_name" = "$name" ] || { echo "skill-share: frontmatter name '$front_name' does not match '$name'" >&2; exit 1; }
 

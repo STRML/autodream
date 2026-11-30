@@ -77,6 +77,11 @@ mkdir -p "$T/c3/agents/nodesc" "$T/c3/claude"
 printf -- '---\nname: nodesc\ndescription: "" # none\n---\n' > "$T/c3/agents/nodesc/SKILL.md"
 AGENTS_SKILLS_DIR="$T/c3/agents" CLAUDE_SKILLS_DIR="$T/c3/claude" /bin/bash "$BIN" nodesc > "$T/c3.out" 2>&1; rc=$?
 assert_eq "$rc" "1" "an empty description with a comment is refused"
+for value in '""  # none' "''" '~' null '# only a comment' '"  "'; do
+  printf -- '---\nname: nodesc\ndescription: %s\n---\n' "$value" > "$T/c3/agents/nodesc/SKILL.md"
+  AGENTS_SKILLS_DIR="$T/c3/agents" CLAUDE_SKILLS_DIR="$T/c3/claude" /bin/bash "$BIN" nodesc > "$T/c3.out" 2>&1; rc=$?
+  assert_eq "$rc" "1" "an empty description is refused: $value"
+done
 
 echo "# a broken link is not shared, and a quoted frontmatter name is accepted"
 mkdir -p "$T/c2/agents/ok" "$T/c2/claude"
