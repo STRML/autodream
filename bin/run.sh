@@ -2255,8 +2255,10 @@ compute_fanout_stats() {
   FANOUT_LARGEST=$(printf '%s' "$rows" | cut -f2 | sort | uniq -c | sort -rn | awk 'NR == 1 { print $1 }')
 }
 
+ROLLUP_WRITTEN=0
 write_rollup() {
   local out
+  ROLLUP_WRITTEN=0
   rm -f "$FINDINGS_DIR/rollup.tsv" "$FINDINGS_DIR/categories.tsv" "$FINDINGS_DIR/findings.tsv" 2>/dev/null
   if [ -z "$ROLLUP" ]; then
     log "WARNING: rollup.sh not found; L2 has no rollup.tsv to count from"
@@ -2272,6 +2274,7 @@ write_rollup() {
        printf 'rollup: failed\n' >> "$FINDINGS_DIR/run-stats.txt"
        return 0 ;;
   esac
+  ROLLUP_WRITTEN=1
   log "$out"
   printf '%s\n' "${out#rollup: }" | tr ' ' '\n' \
     | sed -n -e 's/^sandbox_sessions=\([0-9]*\)$/sandbox_sessions: \1/p' -e 's/^\([a-z_]*\)=\([0-9]*\)$/rollup_\1: \2/p' >> "$FINDINGS_DIR/run-stats.txt"
@@ -2284,6 +2287,11 @@ write_procedures() {
   if [ -e "$FINDINGS_DIR/procedures.tsv" ]; then
     log "WARNING: the stale procedures.tsv could not be removed; L2 must not read it"
     printf 'procedures: stale\n' >> "$FINDINGS_DIR/run-stats.txt"
+    return 0
+  fi
+  if [ "$ROLLUP_WRITTEN" != 1 ]; then
+    log "WARNING: no rollup tonight; L2 has no procedures.tsv to read"
+    printf 'procedures: no rollup\n' >> "$FINDINGS_DIR/run-stats.txt"
     return 0
   fi
   if [ -z "$PROCEDURES" ] || [ ! -r "$PROCEDURES" ]; then
@@ -2491,6 +2499,7 @@ dispatch_l1() { # one parallel pass; idempotent worker → only the still-missin
       slimsrc="$readpath"
       if AUTODREAM_SLIM_RESHAPE="${L1_CHUNKING:-0}" AUTODREAM_SLIM_FULL="${L1_CHUNKING:-0}" "$SLIM" "$readpath" "$slimfile" 2>/dev/null && [ -s "$slimfile" ]; then
         readpath="$slimfile"
+        [ "${L1_CHUNKING:-0}" = 1 ] || printf "%s\n" "$hash" >> "$FINDINGS_DIR/l1-slimmed.txt"
         echo "slimmed: $session ($sz bytes) ($hash)" >&2
       else
         rm -f "$slimfile"; slimfile=""
@@ -2542,6 +2551,7 @@ dispatch_l1() { # one parallel pass; idempotent worker → only the still-missin
           rm -rf "$chunkroot/in"
           echo "WARNING: chunker failed for $session ($hash); falling back to the capped head/tail slim" >&2
           [ -n "$slimfile" ] || slimfile="$FINDINGS_DIR/$hash.slim.jsonl"
+          printf "%s\n" "$hash" >> "$FINDINGS_DIR/l1-slimmed.txt"
           if AUTODREAM_SLIM_FULL=0 AUTODREAM_SLIM_RESHAPE=0 "$SLIM" "${slimsrc:-$readpath}" "$slimfile" 2>/dev/null && [ -s "$slimfile" ]; then
             readpath="$slimfile"
           else

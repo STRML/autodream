@@ -17,7 +17,7 @@ write_finding(){
   local dir=$1 hash=$2 json=$3
   mkdir -p "$dir"
   printf '%s\n' "$json" > "$dir/$hash.json"
-  printf '%s\ttriaged\tp\tclaude\tfalse\tfalse\n' "$hash" >> "$dir/rollup.tsv"
+  printf '%s\ttriaged\tp\tclaude\tfalse\tfalse\t\t\t\t\t\t\t\t\t\t\t\t\t\tno\n' "$hash" >> "$dir/rollup.tsv"
 }
 run_procedures(){ /bin/bash "$BIN" "$T/findings" "$1" "${2:-14}"; }
 row_count(){ tail -n +2 "$1" | wc -l | tr -d ' '; }
@@ -127,6 +127,33 @@ assert_eq "$(awk -F '\t' -v h="$(h 42)" '$2 == h' "$T/findings/$today/procedures
 assert_grep "$T/output" 'window_unmeasured=2' "and counts as unmeasured in the window"
 rm -rf "$T/findings/2026-11-26"
 run_procedures "$today" > "$T/output" 2> "$T/err"
+
+echo "# unknown facts, slimmed sessions, bad containers and blank text never become evidence"
+rm -rf "$T/findings/2026-11-25"
+window_of(){ sed -n 's/.*window_unmeasured=\([0-9]*\).*/\1/p' "$T/output"; }
+run_procedures "$today" > "$T/output" 2> "$T/err"; before=$(window_of)
+past2="$T/findings/2026-11-25"
+write_finding "$past2" "$(h 51)" "$one"
+write_finding "$past2" "$(h 52)" "$one"
+write_finding "$past2" "$(h 53)" '{"findings":"bad"}'
+write_finding "$past2" "$(h 54)" '{"findings":[],"procedures":[{"name":"blank-text","goal":"  ","steps":["a","b"],"times":3,"quote":"q"}]}'
+printf '%s\ttriaged\tp\tclaude\tfalse\t\n' "$(h 55)" >> "$past2/rollup.tsv"
+printf '%s\n' "$one" > "$past2/$(h 55).json"
+printf '%s\n' "$(h 52)" > "$past2/l1-slimmed.txt"
+run_procedures "$today" > "$T/output" 2> "$T/err"
+rows_of(){ awk -F '\t' -v h="$1" '$2 == h' "$T/findings/$today/procedures.tsv" | wc -l | tr -d ' '; }
+assert_eq "$(rows_of "$(h 51)")$(rows_of "$(h 52)")$(rows_of "$(h 54)")$(rows_of "$(h 55)")" "1100" "only rows with known facts and real text are evidence"
+assert_eq "$(( $(window_of) - before ))" "3" "a slimmed, a malformed and an unknown session are unmeasured"
+rm -rf "$past2"
+run_procedures "$today" > "$T/output" 2> "$T/err"
+
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$T/lock/2026-11-24" "$T/lock/$today"; printf 'x\n' > "$T/lock/2026-11-24/rollup.tsv"
+  printf '%s\n' "$one" > "$T/lock/2026-11-24/$(h 61).json"; chmod 000 "$T/lock/2026-11-24/$(h 61).json"
+  /bin/bash "$BIN" "$T/lock" "$today" > "$T/output" 2> "$T/err"; rc=$?
+  chmod 644 "$T/lock/2026-11-24/$(h 61).json"
+  assert_eq "$rc" "1" "an unreadable finding fails the collection"
+fi
 
 echo "# a citation to a past session in the procedure table resolves"
 printf '## Top patterns\nwrong %s\nunknown %s\n## Skill candidates\nevidence %s\n' "$(h 22)" "$(h 99)" "$(h 21)" > "$T/report.md"

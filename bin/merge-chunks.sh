@@ -44,10 +44,10 @@ jq -s --arg session "$session" --argjson elided "$elided" '
   def procedure_valid:
     type == "object"
     and (.name | type == "string" and length > 0 and length <= 48 and test("^[a-z0-9]+(-[a-z0-9]+)*$"))
-    and (.goal | type == "string" and length > 0)
-    and (.steps | type == "array" and length >= 2 and length <= 6 and all(.[]; type == "string" and length > 0))
+    and (.goal | type == "string" and (clean | length > 0))
+    and (.steps | type == "array" and length >= 2 and length <= 6 and all(.[]; type == "string" and (clean | length > 0)))
     and (.times | type == "number" and floor == . and . >= 1)
-    and (.quote | type == "string" and length > 0);
+    and (.quote | type == "string" and (clean | length > 0));
   def dedupe: reduce .[] as $f ({seen: {}, out: []};
       ((($f.category // "") | tostring) + "|" + (($f.what // "") | tostring)) as $k
       | if $k != "|" and .seen[$k] then . else (.seen[$k] = true | .out += [$f]) end) | .out;

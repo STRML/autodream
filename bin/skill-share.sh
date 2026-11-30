@@ -1,6 +1,7 @@
 #!/bin/bash
 
 set -u
+set -o pipefail
 
 usage() { echo "usage: skill-share.sh <name> | --check" >&2; exit 2; }
 
@@ -23,7 +24,7 @@ check_all() {
       [ -d "$path" ] || [ -L "$path" ] || continue
       basename "$path"
     done | LC_ALL=C sort -u
-  )
+  ) || { echo "skill-share: listing the skills failed" >&2; return 2; }
   [ -n "$names" ] || { echo "no skills found"; return 0; }
   while IFS= read -r name; do
     [ -n "$name" ] || continue

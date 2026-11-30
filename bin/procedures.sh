@@ -18,6 +18,8 @@ BIN_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$BIN_DIR/portable.sh"
 START_DATE=$(pdate_shift "$REPORT_DATE" "-$((DAYS - 1))" d) || usage
 [ -d "$ROOT" ] || { echo "procedures.sh: no findings root: $ROOT" >&2; exit 2; }
+[ -r "$ROOT" ] && [ -x "$ROOT" ] || { echo "procedures.sh: cannot list $ROOT" >&2; exit 1; }
+command -v jq >/dev/null 2>&1 || { echo "procedures.sh: jq not found" >&2; exit 1; }
 
 OUT_DIR="$ROOT/$REPORT_DATE"
 OUT="$OUT_DIR/procedures.tsv"
@@ -29,14 +31,15 @@ trap 'rm -f "$tmp"' EXIT
 # shellcheck disable=SC2016
 SESSION_JQ='
   def clean: gsub("[[:cntrl:]]"; " ") | gsub(" +"; " ") | gsub("^ +| +$"; "");
-  def text: type == "string" and length > 0;
+  def text: type == "string" and (clean | length > 0);
   def valid: type == "object"
     and (.name | type == "string" and length <= 48 and test("^[a-z0-9]+(-[a-z0-9]+)*$"))
     and (.goal | text) and (.quote | text)
     and (.steps | type == "array" and length >= 2 and length <= 6 and all(.[]; text))
     and (.times | type == "number" and floor == . and . >= 1);
   if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end
-  | if has("error") or .skipped == "below_noise_gate" or (.findings | type) != "array" then empty
+  | if has("error") or .skipped == "below_noise_gate" then empty
+    elif (.findings | type) != "array" then (["S", $h, "unmeasured"] | @tsv)
     else
       (["S", $h, (if (.procedures | type) == "array" and .procedures_partial != true then "measured" else "unmeasured" end)] | @tsv),
       (.project as $p
@@ -46,29 +49,38 @@ SESSION_JQ='
     end'
 
 sessions_of() {
-  local file hash
+  local file hash record
+  [ -r "$1" ] && [ -x "$1" ] || return 1
   for file in "$1"/*.json; do
     [ -f "$file" ] || continue
     hash=${file##*/}; hash=${hash%.json}
     case "$hash" in *[!0-9a-f]*) continue ;; esac
     [ "${#hash}" -eq 12 ] || continue
-    jq -rs --arg h "$hash" "$SESSION_JQ" "$file" 2>/dev/null || printf 'S\t%s\tunmeasured\n' "$hash"
+    [ -r "$file" ] || return 1
+    record=$(jq -rs --arg h "$hash" "$SESSION_JQ" "$file" 2>/dev/null)
+    case "$?" in
+      0) [ -z "$record" ] || printf '%s\n' "$record" ;;
+      2|5) printf 'S\t%s\tunmeasured\n' "$hash" ;;
+      *) return 1 ;;
+    esac
   done
 }
 
 join_trusted() {
-  awk -F'\t' -v OFS='\t' -v date="$2" -v roll="$1/rollup.tsv" '
+  awk -F'\t' -v OFS='\t' -v date="$2" -v roll="$1/rollup.tsv" -v slim="$1/l1-slimmed.txt" '
     BEGIN {
       while ((got = (getline line < roll)) > 0) {
         split(line, a, "\t")
         if (a[6] == "true" || a[20] == "yes") skip[a[1]] = 1
-        known[a[1]] = 1; source[a[1]] = a[4]; parent[a[1]] = a[7]
+        if ((a[6] == "true" || a[6] == "false") && (a[20] == "yes" || a[20] == "no")) known[a[1]] = 1
+        source[a[1]] = a[4]; parent[a[1]] = a[7]
       }
       if (got < 0) exit 1
+      while ((getline line < slim) > 0) slimmed[line] = 1
     }
     ($2 in skip) { next }
     !($2 in known) { if ($1 == "S") print "S", date, "unmeasured"; next }
-    $1 == "S" { print "S", date, $3 }
+    $1 == "S" { print "S", date, ($2 in slimmed) ? "unmeasured" : $3 }
     $1 == "R" { print "R", date, $2, $3, source[$2], parent[$2], $4, $5, $6, $7, $8 }'
 }
 
