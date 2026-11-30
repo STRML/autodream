@@ -16,7 +16,7 @@ L1 records up to five reusable procedures per session, with bounded names, goals
 
 L2 clusters procedures by meaning. Two sessions, or three uses in one session, qualify a candidate. It checks the skills inventory and declined operator notes, then lists every qualifying candidate in one open question. Triage asks it as one multi-select question and builds each candidate Sam picks, with no cap and no second question (Sam, 2026-11-30). Approval stays because candidate text comes from transcripts, and a skill loads into every harness. Review bundles the skill's script, calls `skill-share.sh`, and reads the result back.
 
-`~/.agents/skills` is canonical for Codex and OMP. Claude Code gets a relative link under `~/.claude/skills`. Sharing validates frontmatter, refuses unsafe names and existing conflicting paths, and reports link failures. `--check` lists skills present in one directory but missing from the other.
+`~/.agents/skills` is canonical for Codex and OMP. Claude Code gets a relative link under `~/.claude/skills`. Sharing checks that SKILL.md exists and leaves its content to the harness linters, refuses unsafe names and existing conflicting paths, and reports link failures. `--check` lists skills present in one directory but missing from the other.
 
 ### Consequences
 

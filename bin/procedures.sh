@@ -62,11 +62,12 @@ join_trusted() {
       while ((got = (getline line < roll)) > 0) {
         split(line, a, "\t")
         if (a[6] == "true" || a[20] == "yes") skip[a[1]] = 1
-        source[a[1]] = a[4]; parent[a[1]] = a[7]
+        known[a[1]] = 1; source[a[1]] = a[4]; parent[a[1]] = a[7]
       }
       if (got < 0) exit 1
     }
     ($2 in skip) { next }
+    !($2 in known) { if ($1 == "S") print "S", date, "unmeasured"; next }
     $1 == "S" { print "S", date, $3 }
     $1 == "R" { print "R", date, $2, $3, source[$2], parent[$2], $4, $5, $6, $7, $8 }'
 }
@@ -89,9 +90,9 @@ ALL=$(
 ) || { echo "procedures.sh: collecting procedures failed" >&2; exit 1; }
 summary=$(printf '%s\n' "$ALL" | awk -F'\t' -v today="$REPORT_DATE" '
   $1 == "D" { dates++; if ($3 == "unfiltered") unfiltered++ }
-  $1 == "S" { sessions++; if ($2 == today && $3 == "unmeasured") unmeasured++ }
+  $1 == "S" { sessions++; if ($3 == "unmeasured") { window_unmeasured++; if ($2 == today) unmeasured++ } }
   $1 == "R" { rows++ }
-  END { printf "procedures: rows=%d sessions=%d unmeasured=%d dates=%d unfiltered=%d", rows, sessions, unmeasured, dates, unfiltered }')
+  END { printf "procedures: rows=%d sessions=%d unmeasured=%d dates=%d unfiltered=%d window_unmeasured=%d", rows, sessions, unmeasured, dates, unfiltered, window_unmeasured }')
 
 if { printf '%s\n' "$HEADER"; printf '%s\n' "$ALL" | awk '/^R\t/ { print substr($0, 3) }'; } > "$tmp" && mv -f "$tmp" "$OUT"; then
   printf '%s\n' "$summary"

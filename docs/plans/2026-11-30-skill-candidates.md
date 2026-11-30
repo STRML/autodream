@@ -45,7 +45,7 @@ L1 does not have to notice repetition: it records each reusable procedure once, 
 | output directory not writable | exit 1, no partial file, old temp removed | half a table | run.sh WARNING plus run-stats line; L2 told the file is missing |
 | helper not installed | run continues | silent absence | run-stats "procedures: helper missing" |
 | stale procedures.tsv from an earlier run | removed first | yesterday's table read as today's | absent |
-| skill-share: no SKILL.md, or no name/description in frontmatter | exit 1, no link | an empty skill | the missing part is named |
+| skill-share: no SKILL.md | exit 1, no link | an empty skill | the missing file is named |
 | skill-share: name has a slash, "..", or leading dot | exit 2 | writes outside the directory | usage |
 | skill-share: target is already the right link | exit 0, no change | duplicate link | "already shared" |
 | skill-share: target is a real directory or another link | exit 1, untouched | overwrites a skill | says what is there |

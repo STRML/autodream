@@ -118,6 +118,16 @@ assert_grep "$T/findings/$today/procedures.tsv" 'late-valid' "a valid item after
 assert_grep "$T/findings/$today/procedures.tsv" 'kept-row' "a partial session keeps its rows"
 assert_grep "$T/output" 'unmeasured=1' "and is counted as unmeasured"
 
+echo "# a session absent from its day rollup contributes nothing and is unmeasured"
+rm -rf "$T/findings/2026-11-26"
+write_finding "$T/findings/2026-11-26" "$(h 41)" "$one"
+printf '%s\n' "$one" > "$T/findings/2026-11-26/$(h 42).json"
+run_procedures "$today" > "$T/output" 2> "$T/err"
+assert_eq "$(awk -F '\t' -v h="$(h 42)" '$2 == h' "$T/findings/$today/procedures.tsv" | wc -l | tr -d ' ')" "0" "the unlisted session has no rows"
+assert_grep "$T/output" 'window_unmeasured=2' "and counts as unmeasured in the window"
+rm -rf "$T/findings/2026-11-26"
+run_procedures "$today" > "$T/output" 2> "$T/err"
+
 echo "# a citation to a past session in the procedure table resolves"
 printf '## Top patterns\nwrong %s\nunknown %s\n## Skill candidates\nevidence %s\n' "$(h 22)" "$(h 99)" "$(h 21)" > "$T/report.md"
 /bin/bash "$REPO/bin/citation-check.sh" "$T/report.md" "$T/findings/$today" > "$T/cite" 2>&1

@@ -2291,7 +2291,7 @@ write_procedures() {
     printf 'procedures: helper missing\n' >> "$FINDINGS_DIR/run-stats.txt"
     return 0
   fi
-  out=$(bash "$PROCEDURES" "$AUTODREAM_DIR/findings" "$TARGET_DATE" 14 2>>"$RUN_LOG" | tail -1)
+  out=$(bash "$PROCEDURES" "$AUTODREAM_DIR/findings" "$TARGET_DATE" 14 2>>"$RUN_LOG") || out=""
   case "$out" in
     "procedures: rows="*) ;;
     *) log "WARNING: procedures.sh failed; L2 has no procedures.tsv to read"

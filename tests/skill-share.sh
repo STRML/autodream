@@ -20,13 +20,9 @@ skill(){
   printf '%s\n' '---' "name: $1" 'description: Reusable skill' '---' > "$AGENTS_SKILLS_DIR/$1/SKILL.md"
 }
 
-echo "# missing SKILL.md or frontmatter fields refuse the link"
-mkdir -p "$AGENTS_SKILLS_DIR/missing" "$AGENTS_SKILLS_DIR/no-name" "$AGENTS_SKILLS_DIR/no-description"
-printf '%s\n' '---' 'description: valid' '---' > "$AGENTS_SKILLS_DIR/no-name/SKILL.md"
-printf '%s\n' '---' 'name: no-description' '---' > "$AGENTS_SKILLS_DIR/no-description/SKILL.md"
+echo "# a missing SKILL.md refuses the link"
+mkdir -p "$AGENTS_SKILLS_DIR/missing"
 assert_eq "$(rc_of missing)" "1" "a missing SKILL.md fails"
-assert_eq "$(rc_of no-name)" "1" "a missing frontmatter name fails"
-assert_eq "$(rc_of no-description)" "1" "a missing description fails"
 assert_no_file "$CLAUDE_SKILLS_DIR/missing" "invalid skill is never linked"
 
 echo "# traversal, dot names and slashes fail with usage status"
@@ -72,18 +68,7 @@ skill paired
 ln -s ../../.agents/skills/paired "$CLAUDE_SKILLS_DIR/paired"
 assert_eq "$(rc_of --check)" "1" "remaining missing skills still fail the inventory"
 
-echo "# a comment-only or empty quoted description is empty"
-mkdir -p "$T/c3/agents/nodesc" "$T/c3/claude"
-printf -- '---\nname: nodesc\ndescription: "" # none\n---\n' > "$T/c3/agents/nodesc/SKILL.md"
-AGENTS_SKILLS_DIR="$T/c3/agents" CLAUDE_SKILLS_DIR="$T/c3/claude" /bin/bash "$BIN" nodesc > "$T/c3.out" 2>&1; rc=$?
-assert_eq "$rc" "1" "an empty description with a comment is refused"
-for value in '""  # none' "''" '~' null '# only a comment' '"  "'; do
-  printf -- '---\nname: nodesc\ndescription: %s\n---\n' "$value" > "$T/c3/agents/nodesc/SKILL.md"
-  AGENTS_SKILLS_DIR="$T/c3/agents" CLAUDE_SKILLS_DIR="$T/c3/claude" /bin/bash "$BIN" nodesc > "$T/c3.out" 2>&1; rc=$?
-  assert_eq "$rc" "1" "an empty description is refused: $value"
-done
-
-echo "# a broken link is not shared, and a quoted frontmatter name is accepted"
+echo "# a broken link is not shared, and its file content is not parsed"
 mkdir -p "$T/c2/agents/ok" "$T/c2/claude"
 printf -- '---\nname: "ok"\ndescription: d\n---\n' > "$T/c2/agents/ok/SKILL.md"
 ln -s "$T/c2/nowhere" "$T/c2/claude/ok"
@@ -92,7 +77,7 @@ assert_eq "$rc" "1" "a dangling link fails the inventory"
 assert_grep "$T/c2.out" 'ok agents=present claude=broken' "and is named broken"
 rm "$T/c2/claude/ok"
 AGENTS_SKILLS_DIR="$T/c2/agents" CLAUDE_SKILLS_DIR="$T/c2/claude" /bin/bash "$BIN" ok > "$T/c2.out" 2>&1; rc=$?
-assert_eq "$rc" "0" "a quoted name matches its directory"
+assert_eq "$rc" "0" "a valid skill links"
 AGENTS_SKILLS_DIR="$T/c2/agents" CLAUDE_SKILLS_DIR="$T/c2/claude" /bin/bash "$BIN" --check > /dev/null 2>&1; rc=$?
 assert_eq "$rc" "0" "a resolving link passes the inventory"
 

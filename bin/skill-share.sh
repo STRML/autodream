@@ -55,30 +55,9 @@ skill_dir="$AGENTS_DIR/$name"
 skill_file="$skill_dir/SKILL.md"
 [ -f "$skill_file" ] || { echo "skill-share: missing $skill_file" >&2; exit 1; }
 
-frontmatter=$(awk '
-  NR == 1 && $0 == "---" { open = 1; next }
-  open && $0 == "---" { closed = 1; exit }
-  open && /^name:[[:space:]]*/ { name = $0; sub(/^name:[[:space:]]*/, "", name) }
-  open && /^description:[[:space:]]*/ { description = $0; sub(/^description:[[:space:]]*/, "", description) }
-  END { if (open && closed) print name "\t" description }
-' "$skill_file")
-front_name=${frontmatter%%$'\t'*}
-front_description=${frontmatter#*$'\t'}
-front_description=" $front_description"
-front_description=${front_description%%[[:space:]]#*}
-front_name=${front_name%%[[:space:]]#*}
-front_name=${front_name%\"}; front_name=${front_name#\"}
-front_name=${front_name%\'}; front_name=${front_name#\'}
-[ "$front_name" != "$frontmatter" ] || { echo "skill-share: $skill_file has no frontmatter name" >&2; exit 1; }
-[ -n "$front_name" ] || { echo "skill-share: $skill_file has no frontmatter name" >&2; exit 1; }
-letters=$(printf '%s' "$front_description" | tr -cd 'A-Za-z')
-case "$letters" in ''|null|Null|NULL) front_description="" ;; esac
-[ -n "$front_description" ] || { echo "skill-share: $skill_file has no frontmatter description" >&2; exit 1; }
-[ "$front_name" = "$name" ] || { echo "skill-share: frontmatter name '$front_name' does not match '$name'" >&2; exit 1; }
-
 mkdir -p "$CLAUDE_DIR" || { echo "skill-share: cannot create $CLAUDE_DIR" >&2; exit 1; }
 target="$CLAUDE_DIR/$name"
-link_target=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$skill_dir" "$CLAUDE_DIR") || {
+link_target=$(python3 -c 'import os,sys; print(os.path.relpath(os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])))' "$skill_dir" "$CLAUDE_DIR") || {
   echo "skill-share: cannot resolve relative link target" >&2
   exit 1
 }
@@ -90,7 +69,7 @@ if [ -e "$target" ] || [ -L "$target" ]; then
   echo "skill-share: $target already exists and is not the shared skill link" >&2
   exit 1
 fi
-if ln -s "$link_target" "$target"; then
+if ln -s "$link_target" "$target" && [ "$(cd -P "$target" 2>/dev/null && pwd)" = "$(cd -P "$skill_dir" && pwd)" ]; then
   echo "shared: $name"
   exit 0
 fi
