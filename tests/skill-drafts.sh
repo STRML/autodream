@@ -102,6 +102,16 @@ test_retains_command_after_long_metadata() {
     ! grep -Fq '"metadata"' "$out.evidence"
 }
 
+test_dense_transcript_keeps_both_ends() {
+  setup dense
+  jq -cn 'range(440) as $i | {type:"assistant",message:{role:"assistant",content:[
+    {type:"tool_use",name:"Bash",input:{command:("command-\($i)-" + ("x" * (1000 - ("command-\($i)-" | length))))}}]}}' > "$transcript"
+  MOCK_DRAFT_EVIDENCE="$out.evidence" run && stats 1 0 0 1 &&
+    grep -Fq 'command-0-' "$out.evidence" && grep -Fq 'command-439-' "$out.evidence" &&
+    grep -Fq 'lines elided by autodream for size' "$out.evidence" &&
+    [ "$(wc -c < "$out.evidence")" -lt 262144 ]
+}
+
 test_normalizes_and_windows_evidence() {
   setup evidence-window
   printf '%s\tomp\n' "$hash" > "$AUTODREAM_DIR/findings/$past/sessions-source.txt"
@@ -142,6 +152,39 @@ test_unreadable_worklist() {
   run && stats 0 0 1 1 && no_worker
 }
 
+test_bad_items_leave_three_usable_transcripts() {
+  setup mixed-evidence
+  local map="$AUTODREAM_DIR/findings/$past/sessions-source.txt" entries n p h
+  entries=$(jq -c --arg h "$hash" --arg d "$past" '.evidence + [{date:$d,hash:$h}] | .[0].date = "2026-11-28"' "$rows")
+  printf '%s\tunknown\n' "$hash" > "$map"
+  for n in 1 2 3; do
+    p="$transcript.$n"
+    printf '{"type":"user","message":{"content":"GOOD-EVIDENCE-%s"}}\n' "$n" > "$p"
+    h=$(printf '%s' "$p" | shasum -a 1 | cut -c1-12)
+    printf '%s\n' "$p" >> "$AUTODREAM_DIR/findings/$past/sessions.txt"
+    printf '%s\tclaude\n' "$h" >> "$map"
+    entries=$(jq -c --arg h "$h" --arg d "$past" '. + [{date:$d,hash:$h}]' <<< "$entries")
+  done
+  jq -c --argjson evidence "$entries" '.evidence = $evidence' "$rows" > "$rows.new" && mv "$rows.new" "$rows"
+  MOCK_DRAFT_EVIDENCE="$out.evidence" run && stats 1 0 0 1 && reason unreadable 2 &&
+    grep -Fxq 'sync-output 3 claude-sonnet-5-5' "$MOCK_DRAFT_LOG" &&
+    [ "$(grep -o 'GOOD-EVIDENCE-[123]' "$out.evidence")" = "$(printf 'GOOD-EVIDENCE-1\nGOOD-EVIDENCE-2\nGOOD-EVIDENCE-3')" ]
+}
+
+test_changed_snapshot_refuses_otherwise_usable_evidence() {
+  setup changed-snapshot
+  local ledgers="$AUTODREAM_DIR/findings" file day_work day_sources past_work past_sources
+  for file in sessions.txt sessions-source.txt; do cp "$ledgers/$past/$file" "$ledgers/$day/$file"; done
+  day_work=$(shasum -a 256 < "$ledgers/$day/sessions.txt" | cut -d ' ' -f1)
+  day_sources=$(shasum -a 256 < "$ledgers/$day/sessions-source.txt" | cut -d ' ' -f1)
+  past_work=$(shasum -a 256 < "$ledgers/$past/sessions.txt" | cut -d ' ' -f1)
+  past_sources=$(shasum -a 256 < "$ledgers/$past/sessions-source.txt" | cut -d ' ' -f1)
+  printf '\n' >> "$ledgers/$day/sessions-source.txt"
+  jq -c --arg d "$day" '.evidence += [(.evidence[0] | .date = $d)]' "$rows" > "$rows.new" && mv "$rows.new" "$rows"
+  AUTODREAM_SKILL_SESSION_LEDGERS=$(printf '%s\t%s\t%s\n' "$day" "$day_work" "$day_sources" "$past" "$past_work" "$past_sources") \
+    run && stats 0 0 1 1 && no_worker && grep -Fq 'sessions-source.txt differs from the runner snapshot' "$out.err"
+}
+
 test_missing_or_linked_transcript() {
   setup transcript
   mv "$transcript" "$transcript.target" || return 1
@@ -156,6 +199,15 @@ test_slim_failure() {
   printf '#!/bin/bash\nprintf attempted > "$MOCK_DRAFT_LOG.slim"\nexit 1\n' > "$support"
   chmod +x "$support"
   run && stats 0 0 1 1 && [ -s "$MOCK_DRAFT_LOG.slim" ] && no_worker
+}
+
+test_transcript_that_cannot_fit_reports_the_cap() {
+  setup over-cap
+  local support="$AUTODREAM_DIR/slim-transcript.sh"
+  printf '#!/bin/bash\nhead -c 262144 /dev/zero > "$2"\n' > "$support"
+  chmod +x "$support"
+  run && stats 0 0 1 1 && reason unreadable 1 && no_worker &&
+    grep -Fq 'cannot fit an evidence transcript under 256 KiB' "$out.err"
 }
 
 test_worker_failure() {
@@ -173,6 +225,17 @@ test_worker_failure() {
     MOCK_DRAFT_MODE="$mode" run && stats 0 0 1 1 && [ "$(manifest_hash)" = "$old" ] || return 1
   done
   [ "$(wc -l < "$MOCK_DRAFT_LOG" | tr -d ' ')" = 5 ]
+}
+
+test_worker_warning_keeps_only_stderr_tail() {
+  setup worker-stderr
+  MOCK_DRAFT_MODE=diagnostic run && stats 0 0 1 1 && no_draft &&
+    python3 -c '
+import pathlib, sys
+lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+assert len(lines) == 1, lines
+assert lines[0] == "WARNING: skill-drafts: sync-output: worker exited with status 7: " + "é" * 1987 + " line1 line2", lines
+' "$out.err"
 }
 
 test_answer_shape_or_name() {
@@ -242,6 +305,13 @@ test_script_syntax() {
   done
 }
 
+test_script_warning_omits_answer_source() {
+  setup syntax-warning
+  answer '{"name":"sync-output","files":[{"path":"SKILL.md","content":"---\nname: sync-output\n---\n# Skill\n"},{"path":"scripts/broken.py","content":"def PRIVATE_ANSWER_SOURCE(\n"}]}'
+  rejects_answer && grep -Eq '^WARNING:.*syntax check failed.*broken\.py' "$out.err" &&
+    ! grep -Fq 'PRIVATE_ANSWER_SOURCE' "$out.err"
+}
+
 test_publish_failure() {
   setup publish
   printf keep > "$drafts"
@@ -285,6 +355,45 @@ test_declined_or_installed() {
   local name
   for name in from-inventory from-agents from-claude; do candidate "$name" "$hash" >> "$rows"; done
   run && stats 0 4 0 4 && reason declined 1 && reason installed 3 && no_worker
+}
+
+test_unknown_exclusions_suppress_drafts() {
+  setup unknown-exclusions
+  printf '# skills-inventory.txt unavailable\n' > "$fd/skills-inventory.txt"
+  run && grep -Fxq 'skill_drafts: unmeasured' "$out" && no_worker || return 1
+  printf '# skills-inventory.txt — authoritative active on-disk skill list\n' > "$fd/skills-inventory.txt"
+  printf '# Operator notes\n\n## note: notes.md — UNREADABLE\n' > "$fd/operator-notes.md"
+  run && grep -Fxq 'skill_drafts: unmeasured' "$out" && no_worker || return 1
+  rm "$fd/operator-notes.md" && mkdir "$fd/operator-notes.md" || return 1
+  run && grep -Fxq 'skill_drafts: unmeasured' "$out" && no_worker && no_draft
+}
+
+test_stage_cleanup_reclaims_reused_pid() {
+  setup reused-pid
+  local stale="$drafts/.stage-$$-1-stale" live="$drafts/.stage-$$-1577836800000000000-live" shim="$out.ps"
+  mkdir -p "$stale" "$live" "$shim" || return 1
+  printf '#!/bin/bash\n[ "$*" = "-o lstart= -p %s" ] || exit 1\nprintf "Wed Jan  1 00:00:00 2020\\n"\n' "$$" > "$shim/ps"
+  chmod +x "$shim/ps"
+  PATH="$shim:$PATH" AUTODREAM_SKILL_DRAFTS_MAX=0 run && [ ! -e "$stale" ] && [ -d "$live" ]
+}
+
+test_stage_cleanup_continues_after_delete_failure() {
+  setup cleanup-failure
+  mkdir -p "$drafts" || return 1
+  python3 -B -c '
+import pathlib, runpy, sys
+from unittest.mock import patch
+
+clean_stages = runpy.run_path(sys.argv[1])["clean_stages"]
+root = pathlib.Path(sys.argv[2])
+stages = [root / ".stage-2147483647-1-first", root / ".stage-2147483647-1-next"]
+for stage in stages:
+    stage.mkdir()
+with patch.object(pathlib.Path, "glob", return_value=stages), patch("shutil.rmtree", side_effect=[PermissionError("fixture denied"), None]) as remove:
+    clean_stages(root)
+assert [call.args[0] for call in remove.call_args_list] == stages
+' "$REPO/bin/skill-drafts.py" "$drafts" 2> "$out.err" &&
+    grep -Eq '^WARNING:.*could not remove stage:.*fixture denied' "$out.err"
 }
 
 test_interrupted_stage() {
@@ -360,6 +469,36 @@ test_same_name_in_distinct_scopes() {
     [ ! -e "$drafts/sync-output--my-repo" ] && [ -f "$drafts/sync-output/SKILL.md" ]
 }
 
+test_publication_ledger_is_idempotent_and_scoped() {
+  setup published
+  local key=sync-output--my-repo ledger="$drafts/published.txt"
+  printf 'plug:sync-output\tGlobal skill\n' > "$fd/skills-inventory.txt"
+  mkdir -p "$AGENTS_SKILLS_DIR/sync-output" "$CLAUDE_SKILLS_DIR/sync-output"
+  candidate sync-output "$hash" | jq -c '.scope = "my-repo"' > "$rows"
+  run && stats 1 0 0 1 && [ -f "$drafts/$key/SKILL.md" ] || return 1
+  /bin/bash "$bin" --published "$key" && /bin/bash "$bin" --published "$key" || return 1
+  [ ! -e "$drafts/$key" ] && [ "$(cat "$ledger")" = "$key" ] || return 1
+  candidate sync-output "$hash" | jq -c '.scope = "another-repo"' >> "$rows"
+  candidate sync-output "$hash" >> "$rows"
+  run && stats 1 2 0 3 && reason published 1 && reason installed 1 &&
+    [ ! -e "$drafts/$key" ] && [ -f "$drafts/sync-output--another-repo/SKILL.md" ] &&
+    [ "$(wc -l < "$MOCK_DRAFT_LOG" | tr -d ' ')" = 2 ]
+}
+
+test_publication_while_a_draft_is_building() {
+  setup live-publication
+  export MOCK_DRAFT_GATE="$out.release" AUTODREAM_SKILL_DRAFT_TIMEOUT=10
+  /bin/bash "$bin" "$day" > "$out" 2> "$out.err" &
+  local pid=$! rc=0 n=0
+  while [ ! -f "$MOCK_DRAFT_GATE.ready" ] && kill -0 "$pid" 2>/dev/null && [ "$n" -lt 150 ]; do
+    sleep 0.02; n=$((n + 1))
+  done
+  if [ ! -f "$MOCK_DRAFT_GATE.ready" ] || ! /bin/bash "$bin" --published sync-output; then rc=1; fi
+  touch "$MOCK_DRAFT_GATE"
+  wait "$pid" && [ "$rc" = 0 ] && stats 0 1 0 1 && reason published 1 && no_draft &&
+    grep -Fxq sync-output "$drafts/published.txt"
+}
+
 test_draft_stays_outside_harness_roots() {
   setup isolation
   run && stats 1 0 0 1 && [ -s "$drafts/sync-output/SKILL.md" ] || return 1
@@ -390,13 +529,18 @@ run_case test_malformed_line
 run_case test_unconfined
 run_case test_partial_confinement_counts
 run_case test_retains_command_after_long_metadata
+run_case test_dense_transcript_keeps_both_ends
 run_case test_normalizes_and_windows_evidence
 run_case test_bad_source_or_preprocessing_fails_closed
 run_case test_unknown_evidence
 run_case test_unreadable_worklist
+run_case test_bad_items_leave_three_usable_transcripts
+run_case test_changed_snapshot_refuses_otherwise_usable_evidence
 run_case test_missing_or_linked_transcript
 run_case test_slim_failure
+run_case test_transcript_that_cannot_fit_reports_the_cap
 run_case test_worker_failure
+run_case test_worker_warning_keeps_only_stderr_tail
 run_case test_answer_shape_or_name
 run_case test_answer_paths
 run_case test_answer_limits_and_encoding
@@ -404,14 +548,20 @@ run_case test_inventory_line_with_description
 run_case test_credential_text
 run_case test_bypass_text
 run_case test_script_syntax
+run_case test_script_warning_omits_answer_source
 run_case test_publish_failure
 run_case test_same_evidence
 run_case test_replace_evidence
 run_case test_declined_or_installed
+run_case test_unknown_exclusions_suppress_drafts
+run_case test_stage_cleanup_reclaims_reused_pid
+run_case test_stage_cleanup_continues_after_delete_failure
 run_case test_interrupted_stage
 run_case test_drop_refusals
 run_case test_drop_while_building_and_publishing
 run_case test_same_name_in_distinct_scopes
+run_case test_publication_ledger_is_idempotent_and_scoped
+run_case test_publication_while_a_draft_is_building
 run_case test_draft_stays_outside_harness_roots
 run_case test_bounds_and_order
 printf '\npassed: %s   failed: %s\n' "$pass" "$fail"

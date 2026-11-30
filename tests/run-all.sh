@@ -6127,8 +6127,14 @@ test_unavailable_skills_inventory_says_so(){
   local root; root=$(setup_env); mk_session "$root" sess1
   local ad="$root/adapters"; cp -R "$REPO/adapters" "$ad"
   sed -i.bak 's|^  skills-inventory)$|  skills-inventory)\n    exit 1|' "$ad/claude/adapter.sh"; rm -f "$ad/claude/adapter.sh.bak"
-  export ADAPTERS_ROOT="$ad"; AUTODREAM_ADAPTERS=claude run_dream_omp "$root"; unset ADAPTERS_ROOT
+  local candidate
+  candidate=$(jq -cn --arg date "$DATE" --arg hash "$(hash_of "$root/projects/proj-a/sess1.jsonl")" \
+    '{name:"sync-output",trigger:"Sync output",scope:"global",evidence:[{date:$date,hash:$hash}],steps:["list","sync"],script:null}')
+  ADAPTERS_ROOT="$ad" AUTODREAM_ADAPTERS=claude L1_CONFINE_TOOL=missing \
+    MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$candidate" run_dream_omp "$root"
   assert_grep "$(fdir "$root")/skills-inventory.txt" '^# skills-inventory.txt unavailable' "the sentinel line is written"
+  assert_file "$(fdir "$root")/skill-candidates.jsonl" "the valid candidate stays available for triage"
+  assert_grep "$(fdir "$root")/run-stats.txt" '^skill_drafts: unmeasured$' "the sentinel suppresses draft workers"
   rm -rf "$root"
 }
 

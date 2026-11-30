@@ -27,8 +27,9 @@ NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 HASH = re.compile(r"[0-9a-f]{12}")
 SCOPE_DIGEST = re.compile(r"~[0-9a-f]{64}")
-STAGE_NAME = re.compile(r"\.stage-([1-9][0-9]*)-[0-9]+-[a-z0-9_]+")
+STAGE_NAME = re.compile(r"\.stage-([1-9][0-9]*)-([0-9]+)-[a-z0-9_]+")
 PROCESS_STARTED = time.time_ns()
+PUBLISHED = "published.txt"
 FILE_PATH = re.compile(r"SKILL\.md|scripts/[a-z0-9][a-z0-9._-]*|references/[a-z0-9][a-z0-9._-]*\.md")
 FRONTMATTER = re.compile(r"\A---\r?\n[\s\S]+?\r?\n---(?:\r?\n|\Z)")
 BYPASS = ("dangerouslyDisableSandbox", "--dangerously-skip-permissions", "bypassPermissions")
@@ -39,6 +40,8 @@ CREDENTIAL = re.compile(
 )
 FILE_LIMIT = 64 * 1024
 TOTAL_LIMIT = 256 * 1024
+SLIM_SHAPES = ((240, 200, 2500), (160, 140, 2500), (120, 100, 2000), (80, 80, 1500), (60, 60, 1000))
+STDERR_LIMIT = 2000
 ANSWER_LIMIT = 6 * TOTAL_LIMIT + 16 * 1024
 RENAME_SWAP = 2
 RENAME_EXCHANGE = 2
@@ -65,6 +68,10 @@ fi
 
 
 class Unconfined(Exception):
+    pass
+
+
+class SnapshotMismatch(OSError):
     pass
 
 
@@ -198,7 +205,7 @@ def ledger_bytes(folder, name, expected):
     with regular_file(folder / name) as source:
         data = source.read()
     if expected is not None and hashlib.sha256(data).hexdigest() != expected:
-        raise OSError(f"{name} differs from the runner snapshot")
+        raise SnapshotMismatch(f"{name} differs from the runner snapshot")
     return data
 
 
@@ -211,8 +218,8 @@ def worklist(day, snapshots):
         raise OSError(f"no runner snapshot for {day}")
     expected_work, expected_sources = snapshots[day] if snapshots is not None else (None, None)
     work = ledger_bytes(folder, "sessions.txt", expected_work)
-    raw = subprocess.check_output(command, input=work)
     source_map = ledger_bytes(folder, "sessions-source.txt", expected_sources)
+    raw = subprocess.check_output(command, input=work)
     sources = {}
     for line in source_map.decode("ascii").splitlines():
         digest, source = line.split("\t")
@@ -235,23 +242,33 @@ def resolve_evidence(candidate, ledgers, snapshots, counts):
     seen = set()
     for item in candidate["evidence"]:
         day, digest = item["date"], item["hash"]
+        if (day, digest) in seen:
+            continue
+        seen.add((day, digest))
         if day not in ledgers:
             try:
                 ledgers[day] = worklist(day, snapshots)
-            except (OSError, ValueError, subprocess.CalledProcessError) as error:
-                ledgers[day] = error
-        if isinstance(ledgers[day], Exception):
-            raise OSError(f"session ledgers could not be read for {day}: {ledgers[day]}")
+            except SnapshotMismatch:
+                raise
+            except (OSError, ValueError, subprocess.CalledProcessError):
+                ledgers[day] = None
+        if ledgers[day] is None:
+            counts["unreadable"] += 1
+            continue
         paths, sources = ledgers[day]
         path = paths.get(digest)
-        if path is None or not path.is_absolute() or path.is_symlink() or not path.is_file():
+        source = sources.get(digest)
+        try:
+            usable = path is not None and path.is_absolute() and not path.is_symlink() and path.is_file()
+        except OSError:
+            counts["unreadable"] += 1
+            continue
+        if not usable:
             counts["unresolved"] += 1
-        elif (day, digest) not in seen:
-            source = sources.get(digest)
-            if not source:
-                raise ValueError(f"missing source for {day}/{digest}")
+        elif not source:
+            counts["unreadable"] += 1
+        else:
             resolved.append((item, path, source))
-            seen.add((day, digest))
     return resolved
 
 
@@ -270,33 +287,50 @@ def draft_root(create=False):
 
 
 @contextlib.contextmanager
-def draft_lock(root, blocking=True):
+def draft_lock(root, action=None):
     fd = os.open(root / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(fd, "rb") as lock:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError("draft lock is not a regular file")
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_EX if action is None else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise OSError("draft store is busy publishing or cleaning stages; retry --drop") from error
+            raise OSError(f"draft store is busy publishing or cleaning stages. Retry {action}") from error
         yield
 
 
-def stage_owner_gone(pid):
+def stage_owner_gone(pid, recorded_ns):
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
     except (PermissionError, OverflowError):
-        pass
-    return False
+        return False
+    try:
+        started = subprocess.check_output(
+            ["ps", "-o", "lstart=", "-p", str(pid)], encoding="ascii", stderr=subprocess.DEVNULL,
+            env=dict(os.environ, LC_ALL="C", TZ="UTC0"),
+        ).strip()
+        started_at = datetime.datetime.strptime(started, "%a %b %d %H:%M:%S %Y").replace(tzinfo=datetime.timezone.utc)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return False
+    return int(started_at.timestamp()) > recorded_ns // 1_000_000_000
+
+
+def remove_stage(path):
+    try:
+        shutil.rmtree(path)
+    except OSError as error:
+        print(f"WARNING: skill-drafts: could not remove stage: {error}", file=sys.stderr)
 
 
 def clean_stages(root):
     for path in root.glob(".stage-*"):
         match = STAGE_NAME.fullmatch(path.name)
-        if match and not path.is_symlink() and path.is_dir() and stage_owner_gone(int(match[1])):
-            shutil.rmtree(path)
+        if not match or path.is_symlink() or not path.is_dir():
+            continue
+        if stage_owner_gone(int(match[1]), int(match[2])):
+            remove_stage(path)
 
 
 @contextlib.contextmanager
@@ -305,10 +339,7 @@ def draft_stage(root):
     try:
         yield stage
     finally:
-        try:
-            shutil.rmtree(stage)
-        except OSError as error:
-            print(f"WARNING: skill-drafts: could not remove stage: {error}", file=sys.stderr)
+        remove_stage(stage)
 
 
 def read_manifest(folder):
@@ -338,27 +369,51 @@ def unchanged(destination, candidate, evidence):
         return False
 
 
+def optional_lines(path):
+    try:
+        with regular_file(path) as source:
+            return source.read().decode("utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def record_publication(root, key):
+    ledger = root / PUBLISHED
+    keys = optional_lines(ledger)
+    if key in keys:
+        return
+    with tempfile.NamedTemporaryFile(dir=root, prefix=".published-", mode="w", encoding="utf-8", delete=False) as output:
+        pending = Path(output.name)
+        try:
+            output.write("\n".join([*keys, key]) + "\n")
+            output.close()
+            pending.replace(ledger)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
 def exclusions(folder):
     installed = set()
     declined = set()
-    inventory = folder / "skills-inventory.txt"
-    if inventory.exists():
-        for line in inventory.read_text(encoding="utf-8").splitlines():
+    for line in optional_lines(folder / "skills-inventory.txt"):
+        if line == "# skills-inventory.txt unavailable":
+            raise ValueError("skills inventory is unavailable")
+        if line and not line.startswith("#"):
             listed = line.split("\t", 1)[0].strip()
             installed.update((listed, listed.rsplit(":", 1)[-1]))
-    notes = folder / "operator-notes.md"
-    if notes.exists():
-        expired = False
-        for line in notes.read_text(encoding="utf-8").splitlines():
-            if line.startswith("## "):
-                expired = line.startswith("## Expired in ")
-            if not expired:
-                match = re.fullmatch(
-                    r"(?:- \[[^\]]+\] (?:\(expires [^)]+\) )?)?skill candidate ([a-z0-9-]+) declined",
-                    line.strip(),
-                )
-                if match:
-                    declined.add(match[1])
+    expired = False
+    for line in optional_lines(folder / "operator-notes.md"):
+        if line.startswith("## "):
+            if line.startswith("## note: ") and line.endswith(" — UNREADABLE"):
+                raise ValueError("operator notes are unreadable")
+            expired = line.startswith("## Expired in ")
+        if not expired:
+            match = re.fullmatch(
+                r"(?:- \[[^\]]+\] (?:\(expires [^)]+\) )?)?skill candidate ([a-z0-9-]+) declined",
+                line.strip(),
+            )
+            if match:
+                declined.add(match[1])
     return installed, declined
 
 
@@ -413,21 +468,49 @@ def day_evidence(work, path, source, day):
     return sliced
 
 
-def slim_evidence(stage, resolved):
+def fit_transcript(dayfile, slim):
+    env = dict(os.environ, AUTODREAM_SLIM_CAP=str(TOTAL_LIMIT), AUTODREAM_SLIM_FULL="0",
+               AUTODREAM_SLIM_RESHAPE="1", AUTODREAM_SLIM_TOOLRESULT="600", AUTODREAM_SLIM_THINKING="800")
+    command = ["/bin/bash", support("slim-transcript.sh"), dayfile, slim]
+    for head, tail, width in SLIM_SHAPES:
+        env.update(AUTODREAM_SLIM_HEAD=str(head), AUTODREAM_SLIM_TAIL=str(tail), AUTODREAM_SLIM_MAXLINE=str(width))
+        subprocess.run(command, env=env, check=True)
+        if slim.stat().st_size >= TOTAL_LIMIT:
+            continue
+        body, footer, _ = slim.read_bytes().rpartition(b"\n...[autodream slimmed this transcript: ")
+        if not footer or not body.strip():
+            raise ValueError("slim transcript is empty or incomplete")
+        return
+    raise ValueError("cannot fit an evidence transcript under 256 KiB")
+
+
+def slim_evidence(stage, resolved, counts):
     transcripts = []
-    env = dict(os.environ, AUTODREAM_SLIM_CAP=str(TOTAL_LIMIT - 256),
-               AUTODREAM_SLIM_MAXLINE="2500", AUTODREAM_SLIM_FULL="0", AUTODREAM_SLIM_RESHAPE="1",
-               AUTODREAM_SLIM_HEAD="240", AUTODREAM_SLIM_TAIL="200",
-               AUTODREAM_SLIM_TOOLRESULT="600", AUTODREAM_SLIM_THINKING="800")
-    for index, (item, path, source) in enumerate(resolved[:3], 1):
-        slim = stage / f"transcript-{index}.jsonl"
-        with tempfile.TemporaryDirectory(dir=stage.parent) as work:
-            dayfile = day_evidence(Path(work), path, source, item["date"])
-            subprocess.run(["/bin/bash", support("slim-transcript.sh"), dayfile, slim], env=env, check=True)
-        if not slim.is_file() or not 0 < slim.stat().st_size <= TOTAL_LIMIT:
-            raise ValueError("slim transcript is empty or exceeds 256 KiB")
+    last_error = None
+    for item, path, source in resolved:
+        slim = stage / f"transcript-{len(transcripts) + 1}.jsonl"
+        try:
+            with tempfile.TemporaryDirectory(dir=stage.parent) as work:
+                dayfile = day_evidence(Path(work), path, source, item["date"])
+                fit_transcript(dayfile, slim)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            counts["unreadable"] += 1
+            last_error = error
+            slim.unlink(missing_ok=True)
+            continue
         transcripts.append(dict(item, path=str(slim)))
+        if len(transcripts) == 3:
+            break
+    if not transcripts:
+        raise ValueError(f"no usable evidence transcripts: {last_error}")
     return transcripts
+
+
+def stderr_tail(output):
+    size = output.seek(0, os.SEEK_END)
+    output.seek(max(0, size - 4 * STDERR_LIMIT))
+    tail = output.read(4 * STDERR_LIMIT).decode("utf-8", errors="replace")[-STDERR_LIMIT:]
+    return " ".join(tail.splitlines())
 
 
 def worker_answer(prefix, stage, candidate, transcripts, model, seconds):
@@ -444,18 +527,30 @@ def worker_answer(prefix, stage, candidate, transcripts, model, seconds):
     env = dict(os.environ, TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary),
                CLAUDE_CODE_DISABLE_CLAUDE_MDS="1", DISABLE_TELEMETRY="1", DISABLE_ERROR_REPORTING="1")
     text = f"AUTODREAM_SKILL_DRAFT\n{answer}\n{request}\n\n{prompt.read_text(encoding='utf-8')}"
-    result = subprocess.run(
-        [timeout, "--kill-after=5s", f"{seconds}s", *prefix,
-         os.environ.get("CLAUDE_BIN", str(HOME / ".local/bin/claude")),
-         "--print", "--model", model, "--no-session-persistence", "--tools", "Read", "Write",
-         "--disable-slash-commands", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}',
-         "--permission-mode", "bypassPermissions"],
-        cwd=stage, env=env, input=text.encode("utf-8"), stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    if result.returncode != 0:
-        raise ValueError(f"worker exited with status {result.returncode}")
-    return read_answer(answer, candidate["name"])
+    with tempfile.TemporaryFile(dir=stage.parent) as diagnostic:
+        result = subprocess.run(
+            [timeout, "--kill-after=5s", f"{seconds}s", *prefix,
+             os.environ.get("CLAUDE_BIN", str(HOME / ".local/bin/claude")),
+             "--print", "--model", model, "--no-session-persistence", "--tools", "Read", "Write",
+             "--disable-slash-commands", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}',
+             "--permission-mode", "bypassPermissions"],
+            cwd=stage, env=env, input=text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=diagnostic,
+        )
+        try:
+            if result.returncode != 0:
+                raise ValueError(f"worker exited with status {result.returncode}")
+            return read_answer(answer, candidate["name"])
+        except (OSError, ValueError, RecursionError) as error:
+            detail = stderr_tail(diagnostic)
+            if detail:
+                raise ValueError(f"{error}: {detail}") from error
+            raise
+
+
+def syntax_check(file, command, env=None):
+    result = subprocess.run(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode:
+        raise ValueError(f"syntax check failed for {file.name} (exit {result.returncode})")
 
 
 def check_script(file, data, cache):
@@ -464,10 +559,9 @@ def check_script(file, data, cache):
         env = dict(os.environ)
         env.pop("BASH_ENV", None)
         env.pop("ENV", None)
-        subprocess.run(["/bin/bash", "-n", file], env=env, stderr=subprocess.DEVNULL, check=True)
+        syntax_check(file, ["/bin/bash", "-n", file], env)
     if file.suffix in (".py", ".pyw") or re.search(rb"\bpython[0-9.]*\b", shebang):
-        subprocess.run([sys.executable, "-I", "-X", f"pycache_prefix={cache}",
-                        "-m", "py_compile", file], stderr=subprocess.DEVNULL, check=True)
+        syntax_check(file, [sys.executable, "-I", "-X", f"pycache_prefix={cache}", "-m", "py_compile", file])
 
 
 def replace_draft(staged, destination):
@@ -521,9 +615,8 @@ def skip(counts, reason):
     counts[reason] += 1
 
 
-def draft_candidates(root, rows, day, limit, counts):
-    folder = STATE / "findings" / day
-    installed, declined = exclusions(folder)
+def draft_candidates(root, rows, day, limit, counts, installed, declined):
+    published = set(optional_lines(root / PUBLISHED))
     model = os.environ.get("AUTODREAM_SKILL_DRAFT_MODEL") or "claude-sonnet-5-5"
     seconds = int(os.environ.get("AUTODREAM_SKILL_DRAFT_TIMEOUT", "600"))
     if seconds < 1:
@@ -543,34 +636,45 @@ def draft_candidates(root, rows, day, limit, counts):
             skip(counts, "malformed")
             continue
         name = candidate["name"]
-        if name in installed or (AGENTS / name).is_dir() or (CLAUDE / name).is_dir():
+        scope = candidate["scope"]
+        key = draft_key(name, scope)
+        if key in published:
+            skip(counts, "published")
+            continue
+        if scope == "global" and (name in installed or (AGENTS / name).is_dir() or (CLAUDE / name).is_dir()):
             skip(counts, "installed")
             continue
         if name in declined:
             skip(counts, "declined")
             continue
         try:
+            unreadable = counts["unreadable"]
             resolved = resolve_evidence(candidate, ledgers, snapshots, counts)
             if not resolved:
+                if counts["unreadable"] > unreadable:
+                    raise ValueError("no usable evidence transcripts")
                 skip(counts, "no_evidence")
                 continue
-            evidence = [item for item, _, _ in resolved]
-            destination = root / draft_key(name, candidate["scope"])
-            if unchanged(destination, candidate, evidence):
-                skip(counts, "unchanged")
-                continue
-            attempts += 1
-            if tool is None:
-                tool = confined_tool(confiner)
+            destination = root / key
             with draft_stage(root) as stage:
                 worker = stage / "worker"
                 worker.mkdir()
+                transcripts = slim_evidence(worker, resolved, counts)
+                evidence = [{"date": item["date"], "hash": item["hash"]} for item in transcripts]
+                if unchanged(destination, candidate, evidence):
+                    skip(counts, "unchanged")
+                    continue
+                attempts += 1
+                if tool is None:
+                    tool = confined_tool(confiner)
                 prefix = engine_prefix(confiner, tool, worker)
-                transcripts = slim_evidence(worker, resolved)
                 contents = worker_answer(prefix, worker, candidate, transcripts, model, seconds)
                 staged = prepare_draft(stage, contents, candidate, evidence, day, model)
                 with draft_lock(root):
-                    if unchanged(destination, candidate, evidence):
+                    if key in optional_lines(root / PUBLISHED):
+                        published.add(key)
+                        skip(counts, "published")
+                    elif unchanged(destination, candidate, evidence):
                         skip(counts, "unchanged")
                     else:
                         replace_draft(staged, destination)
@@ -610,13 +714,20 @@ def build(day):
     limit = int(os.environ.get("AUTODREAM_SKILL_DRAFTS_MAX", "5"))
     if limit < 0:
         raise ValueError("draft limit must be nonnegative")
+    if rows and limit:
+        try:
+            installed, declined = exclusions(folder)
+        except (OSError, ValueError) as error:
+            print(f"skill-drafts: {error}", file=sys.stderr)
+            print("skill_drafts: unmeasured")
+            return
     try:
         root = draft_root(create=bool(rows and limit))
         if root.exists():
             with draft_lock(root):
                 clean_stages(root)
             if rows and limit:
-                draft_candidates(root, rows, day, limit, counts)
+                draft_candidates(root, rows, day, limit, counts, installed, declined)
     except Unconfined as error:
         print(f"skill-drafts: {error}", file=sys.stderr)
         print("skill_drafts: unconfined")
@@ -630,8 +741,9 @@ def list_drafts():
     root = draft_root()
     if not root.exists():
         return
+    published = set(optional_lines(root / PUBLISHED))
     for folder in sorted(root.iterdir()):
-        if not valid_draft_key(folder.name):
+        if folder.name in published or not valid_draft_key(folder.name):
             continue
         manifest = read_manifest(folder)
         skill = folder / "SKILL.md"
@@ -645,14 +757,17 @@ def list_drafts():
             print(f"{folder.name}\t{day}\t{' '.join(trigger.split())}\t{scope}")
 
 
-def drop_draft(key):
-    root = draft_root()
+def retire_draft(key, action):
+    publishing = action == "--published"
+    root = draft_root(create=publishing)
     if not root.exists():
         return
-    with draft_lock(root, blocking=False):
+    with draft_lock(root, action=action):
         target = root / key
         if target.is_symlink() or (target.exists() and not target.is_dir()):
-            raise OSError("refusing to drop a symlink or a non-directory")
+            raise OSError("refusing to retire a symlink or a non-directory")
+        if publishing:
+            record_publication(root, key)
         if target.exists():
             shutil.rmtree(target)
 
@@ -662,12 +777,12 @@ def main(args):
     try:
         if args == ["--list"]:
             list_drafts()
-        elif len(args) == 2 and args[0] == "--drop" and valid_draft_key(args[1]):
-            drop_draft(args[1])
+        elif len(args) == 2 and args[0] in ("--drop", "--published") and valid_draft_key(args[1]):
+            retire_draft(args[1], args[0])
         elif len(args) == 1 and valid_date(args[0]):
             build(args[0])
         else:
-            print("usage: skill-drafts.sh DATE | --list | --drop DRAFT_KEY", file=sys.stderr)
+            print("usage: skill-drafts.sh DATE | --list | --drop DRAFT_KEY | --published DRAFT_KEY", file=sys.stderr)
             return 2
     except (OSError, ValueError) as error:
         print(f"skill-drafts: {error}", file=sys.stderr)

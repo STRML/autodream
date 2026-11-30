@@ -56,6 +56,11 @@ if [ "$line1" = AUTODREAM_SKILL_DRAFT ]; then
   case "${MOCK_DRAFT_MODE:-good}" in
     timeout) sleep 4; exit 0 ;;
     failure) printf '{}' > "$line2"; exit 7 ;;
+    diagnostic)
+      printf 'PRIVATE_ANSWER_SOURCE\n' > "$line2"
+      printf 'PRIVATE_TRANSCRIPT_STDOUT\n'
+      python3 -c 'import sys; sys.stderr.write("discard me" + "é" * 2100 + "\nline1\r\nline2")'
+      exit 7 ;;
     empty) exit 0 ;;
     linked) ln -s "$MOCK_DRAFT_ANSWER" "$line2"; exit ;;
     block-publish) chmod a-w "$AUTODREAM_DIR/skill-drafts" || exit 1 ;;

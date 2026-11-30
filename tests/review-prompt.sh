@@ -235,9 +235,35 @@ test_skill_draft_prompt_limits_worker_authority(){
 
 test_skill_candidate_prompt_reads_and_retires_drafts(){
   local prompt="$REPO/prompts/SKILL_CANDIDATES.md" phrase
-  for phrase in 'MANIFEST.json' 'read every file' 'approved trigger' 'skill-drafts.sh --drop'; do
+  for phrase in 'MANIFEST.json' 'read every file' 'approved trigger'; do
     assert_grep "$prompt" "$phrase" "publishing contract includes $phrase"
   done
+  assert_grep "$prompt" '^5\. .*sharing succeeds.*skill-drafts.sh --published' "sharing records publication"
+  assert_nogrep "$prompt" '^5\. .*skill-drafts.sh --drop' "sharing preserves publication history"
+  assert_grep "$prompt" '^6\. .*explicitly declines.*skill-drafts.sh --drop' "declining drops the draft"
+}
+
+test_skill_candidate_prompt_replaces_wait_and_execute(){
+  local prompt="$REPO/prompts/SKILL_CANDIDATES.md"
+  assert_grep "$prompt" '/autodream skills' "the same rules serve on-demand builds"
+  assert_grep "$prompt" 'replace the wait step and the execute step' "triage delegates waiting and executing to the skill rules"
+  assert_grep "$prompt" 'workflow that sent you here still owns its in-flight check' "triage retains its in-flight check"
+}
+
+test_on_demand_skill_selection(){
+  local section="$SUITE_TMP/on-demand" rule phrase
+  sed -n '/^## Build skills on demand$/,/^## Steps$/p' "$REPO/skills/autodream/SKILL.md" > "$section"
+  for phrase in 'skills-inventory.txt' '~/\.agents/skills' '~/\.claude/skills' 'published.txt' 'unexpired' 'operator-notes.md' 'trigger problem'; do
+    assert_grep "$section" "$phrase" "on-demand filtering includes $phrase"
+  done
+  rule=$(sed -n 's/.*\(Count rows that share a `parent`[^.]*\.\).*/\1/p' "$REPO/prompts/PROMPT.md")
+  if [ -n "$rule" ] && grep -Fq "$rule" "$section"; then
+    ok "on-demand grouping matches the full report rule for parents"
+  else
+    no "on-demand grouping matches the full report rule for parents"
+  fi
+  assert_grep "$section" '4 options per question, 4 questions per call' "on-demand selection batches to the tool limits"
+  assert_grep "$section" 'until every candidate has been shown' "on-demand selection shows every candidate"
 }
 
 test_l2_skill_trailer_contract(){
@@ -307,6 +333,8 @@ test_prompt_checks_for_work_in_flight_before_executing
 test_prompt_builds_or_records_skill_candidate_decisions
 test_skill_draft_prompt_limits_worker_authority
 test_skill_candidate_prompt_reads_and_retires_drafts
+test_skill_candidate_prompt_replaces_wait_and_execute
+test_on_demand_skill_selection
 test_l2_skill_trailer_contract
 test_skill_candidate_prompt_resolves_default_state_path
 test_missing_section_still_launches
