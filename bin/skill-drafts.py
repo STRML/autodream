@@ -40,7 +40,7 @@ CREDENTIAL = re.compile(
 )
 FILE_LIMIT = 64 * 1024
 TOTAL_LIMIT = 256 * 1024
-SLIM_SHAPES = ((240, 200, 2500), (160, 140, 2500), (120, 100, 2000), (80, 80, 1500), (60, 60, 1000))
+SLIM_SHAPES = ((100000, 100000, 2500), (240, 200, 2500), (160, 140, 2500), (120, 100, 2000), (80, 80, 1500), (60, 60, 1000))
 STDERR_LIMIT = 2000
 ANSWER_LIMIT = 6 * TOTAL_LIMIT + 16 * 1024
 RENAME_SWAP = 2
@@ -409,7 +409,7 @@ def exclusions(folder):
             expired = line.startswith("## Expired in ")
         if not expired:
             match = re.fullmatch(
-                r"(?:- \[[^\]]+\] (?:\(expires [^)]+\) )?)?skill candidate ([a-z0-9-]+) declined",
+                r"(?:- \[[^\]]+\] (?:\(expires [^)]+\) )?)?skill candidate ([a-z0-9~-]+) declined",
                 line.strip(),
             )
             if match:
@@ -644,7 +644,7 @@ def draft_candidates(root, rows, day, limit, counts, installed, declined):
         if scope == "global" and (name in installed or (AGENTS / name).is_dir() or (CLAUDE / name).is_dir()):
             skip(counts, "installed")
             continue
-        if name in declined:
+        if key in declined:
             skip(counts, "declined")
             continue
         try:

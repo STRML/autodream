@@ -16,7 +16,7 @@ The drafts root sits outside the harness skill roots. Global drafts use the skil
 
 ## Transcript window
 
-The first shape keeps up to 240 head lines and 200 tail lines at 2,500 characters per line. If the result reaches 256 KiB, the helper tries smaller shapes until the full output, including both ends and any elision marker, fits below the cap. A transcript that exceeds the cap at every shape is unusable. A procedure seen only in the elided middle reaches the worker through the candidate steps alone.
+The first shape keeps the whole day when it fits. The next keeps up to 240 head lines and 200 tail lines at 2,500 characters per line. If the result reaches 256 KiB, the helper tries smaller shapes until the full output, including both ends and any elision marker, fits below the cap. A transcript that exceeds the cap at every shape is unusable. A procedure seen only in the elided middle reaches the worker through the candidate steps alone.
 
 ## Consequences
 

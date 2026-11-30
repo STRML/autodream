@@ -347,6 +347,30 @@ test_replace_evidence() {
     [ -z "$(find "$drafts" -name '.stage-*')" ]
 }
 
+test_decline_is_scoped() {
+  setup declined-scope
+  printf '# Operator notes\n- [2026-11-29] (expires 2027-02-27) skill candidate sync-output--repo-a declined\n' > "$fd/operator-notes.md"
+  candidate sync-output "$hash" | jq -c '.scope = "repo-a"' > "$rows"
+  candidate sync-output "$hash" | jq -c '.scope = "repo-b"' >> "$rows"
+  run && stats 1 1 0 2 && reason declined 1 || return 1
+  [ -d "$drafts/sync-output--repo-b" ] && [ ! -e "$drafts/sync-output--repo-a" ]
+}
+
+test_transcript_that_fits_is_whole() {
+  setup whole
+  python3 -c 'import json
+for i in range(1200): print(json.dumps({"type":"assistant","timestamp":"2026-11-29T18:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"L%04d"%i}]}}))' > "$transcript"
+  AUTODREAM_DIR="$AUTODREAM_DIR" python3 - "$REPO/bin/skill-drafts.py" "$transcript" "$SUITE_TMP/whole.jsonl" <<'PY'
+import importlib.util, pathlib, re, sys
+spec = importlib.util.spec_from_file_location("sd", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+out = pathlib.Path(sys.argv[3])
+mod.fit_transcript(pathlib.Path(sys.argv[2]), out)
+sys.exit(0 if len(set(re.findall(r"L(\d{4})", out.read_text()))) == 1200 else 1)
+PY
+}
+
 test_declined_or_installed() {
   setup excluded
   printf '# Operator notes\n- [2026-11-29] (expires 2027-02-27) skill candidate sync-output declined\n' > "$fd/operator-notes.md"
@@ -552,6 +576,8 @@ run_case test_script_warning_omits_answer_source
 run_case test_publish_failure
 run_case test_same_evidence
 run_case test_replace_evidence
+run_case test_decline_is_scoped
+run_case test_transcript_that_fits_is_whole
 run_case test_declined_or_installed
 run_case test_unknown_exclusions_suppress_drafts
 run_case test_stage_cleanup_reclaims_reused_pid
