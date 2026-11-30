@@ -16,6 +16,7 @@ h(){ printf '%012x' "$1"; }
 write_finding(){
   local dir=$1 hash=$2 json=$3
   mkdir -p "$dir"
+  grep -qs '^rollup_rows: ' "$dir/run-stats.txt" || printf 'rollup_rows: 1\n' >> "$dir/run-stats.txt"
   printf '%s\n' "$json" > "$dir/$hash.json"
   printf '%s\ttriaged\tp\tclaude\tfalse\tfalse\t\t\t\t\t\t\t\t\t\t\t\t\t\tno\n' "$hash" >> "$dir/rollup.tsv"
 }
@@ -98,6 +99,7 @@ past="$T/findings/2026-11-27"
 one='{"findings":[],"procedures":[{"name":"sync-db","goal":"g","steps":["a","b"],"times":1,"quote":"q"}]}'
 for n in 21 22 23 24; do write_finding "$past" "$(h $n)" "$one"; done
 mkdir -p "$T/findings/$today"
+printf 'rollup_rows: 1\n' > "$past/run-stats.txt"
 row(){ printf '%s\ttriaged\tp\tclaude\tfalse\t%s\t%s\t\t\t\t\t\t\t\t\t\t\t\t\t%s\n' "$1" "$2" "$3" "$4"; }
 { row "$(h 21)" false "" no; row "$(h 22)" false "$(h 21)" no; row "$(h 23)" true "" no; row "$(h 24)" false "" yes; } > "$past/rollup.tsv"
 run_procedures "$today" > "$T/output" 2> "$T/err"
@@ -148,12 +150,31 @@ rm -rf "$past2"
 run_procedures "$today" > "$T/output" 2> "$T/err"
 
 if [ "$(id -u)" -ne 0 ]; then
-  mkdir -p "$T/lock/2026-11-24" "$T/lock/$today"; printf 'x\n' > "$T/lock/2026-11-24/rollup.tsv"
+  mkdir -p "$T/lock/2026-11-24" "$T/lock/$today"; printf 'x\n' > "$T/lock/2026-11-24/rollup.tsv"; printf 'rollup_rows: 1\n' > "$T/lock/2026-11-24/run-stats.txt"
   printf '%s\n' "$one" > "$T/lock/2026-11-24/$(h 61).json"; chmod 000 "$T/lock/2026-11-24/$(h 61).json"
   /bin/bash "$BIN" "$T/lock" "$today" > "$T/output" 2> "$T/err"; rc=$?
   chmod 644 "$T/lock/2026-11-24/$(h 61).json"
   assert_eq "$rc" "1" "an unreadable finding fails the collection"
 fi
+
+echo "# a past day whose rollup failed contributes no rows"
+past3="$T/findings/2026-11-23"
+write_finding "$past3" "$(h 71)" "$one"
+printf 'rollup: failed\n' > "$past3/run-stats.txt"
+run_procedures "$today" > "$T/output" 2> "$T/err"
+assert_eq "$(rows_of "$(h 71)")" "0" "an old rollup is not trusted after a failed rebuild"
+rm -rf "$past3"
+
+if [ "$(id -u)" -ne 0 ]; then
+  past4="$T/findings/2026-11-23"
+  write_finding "$past4" "$(h 72)" "$one"
+  printf 'x\n' > "$past4/l1-slimmed.txt"; chmod 000 "$past4/l1-slimmed.txt"
+  /bin/bash "$BIN" "$T/findings" "$today" > "$T/output" 2> "$T/err"; rc=$?
+  chmod 644 "$past4/l1-slimmed.txt"
+  assert_eq "$rc" "1" "an unreadable slim ledger fails the collection"
+  rm -rf "$past4"
+fi
+run_procedures "$today" > "$T/output" 2> "$T/err"
 
 echo "# a citation to a past session in the procedure table resolves"
 printf '## Top patterns\nwrong %s\nunknown %s\n## Skill candidates\nevidence %s\n' "$(h 22)" "$(h 99)" "$(h 21)" > "$T/report.md"

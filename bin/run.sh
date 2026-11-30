@@ -2499,7 +2499,7 @@ dispatch_l1() { # one parallel pass; idempotent worker → only the still-missin
       slimsrc="$readpath"
       if AUTODREAM_SLIM_RESHAPE="${L1_CHUNKING:-0}" AUTODREAM_SLIM_FULL="${L1_CHUNKING:-0}" "$SLIM" "$readpath" "$slimfile" 2>/dev/null && [ -s "$slimfile" ]; then
         readpath="$slimfile"
-        [ "${L1_CHUNKING:-0}" = 1 ] || printf "%s\n" "$hash" >> "$FINDINGS_DIR/l1-slimmed.txt"
+        [ "${L1_CHUNKING:-0}" = 1 ] || printf "%s\n" "$hash" >> "$FINDINGS_DIR/l1-slimmed.txt" || l1_blocked=1
         echo "slimmed: $session ($sz bytes) ($hash)" >&2
       else
         rm -f "$slimfile"; slimfile=""
@@ -2551,7 +2551,7 @@ dispatch_l1() { # one parallel pass; idempotent worker → only the still-missin
           rm -rf "$chunkroot/in"
           echo "WARNING: chunker failed for $session ($hash); falling back to the capped head/tail slim" >&2
           [ -n "$slimfile" ] || slimfile="$FINDINGS_DIR/$hash.slim.jsonl"
-          printf "%s\n" "$hash" >> "$FINDINGS_DIR/l1-slimmed.txt"
+          printf "%s\n" "$hash" >> "$FINDINGS_DIR/l1-slimmed.txt" || l1_blocked=1
           if AUTODREAM_SLIM_FULL=0 AUTODREAM_SLIM_RESHAPE=0 "$SLIM" "${slimsrc:-$readpath}" "$slimfile" 2>/dev/null && [ -s "$slimfile" ]; then
             readpath="$slimfile"
           else

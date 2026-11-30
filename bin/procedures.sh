@@ -49,15 +49,15 @@ SESSION_JQ='
     end'
 
 sessions_of() {
-  local file hash record
+  local file hash raw record
   [ -r "$1" ] && [ -x "$1" ] || return 1
   for file in "$1"/*.json; do
     [ -f "$file" ] || continue
     hash=${file##*/}; hash=${hash%.json}
     case "$hash" in *[!0-9a-f]*) continue ;; esac
     [ "${#hash}" -eq 12 ] || continue
-    [ -r "$file" ] || return 1
-    record=$(jq -rs --arg h "$hash" "$SESSION_JQ" "$file" 2>/dev/null)
+    raw=$(cat "$file") || return 1
+    record=$(printf '%s' "$raw" | jq -rs --arg h "$hash" "$SESSION_JQ" 2>/dev/null)
     case "$?" in
       0) [ -z "$record" ] || printf '%s\n' "$record" ;;
       2|5) printf 'S\t%s\tunmeasured\n' "$hash" ;;
@@ -67,7 +67,9 @@ sessions_of() {
 }
 
 join_trusted() {
-  awk -F'\t' -v OFS='\t' -v date="$2" -v roll="$1/rollup.tsv" -v slim="$1/l1-slimmed.txt" '
+  local slim=""
+  [ ! -e "$1/l1-slimmed.txt" ] || slim="$1/l1-slimmed.txt"
+  awk -F'\t' -v OFS='\t' -v date="$2" -v roll="$1/rollup.tsv" -v slim="$slim" '
     BEGIN {
       while ((got = (getline line < roll)) > 0) {
         split(line, a, "\t")
@@ -76,7 +78,10 @@ join_trusted() {
         source[a[1]] = a[4]; parent[a[1]] = a[7]
       }
       if (got < 0) exit 1
-      while ((getline line < slim) > 0) slimmed[line] = 1
+      if (slim != "") {
+        while ((got = (getline line < slim)) > 0) slimmed[line] = 1
+        if (got < 0) exit 1
+      }
     }
     ($2 in skip) { next }
     !($2 in known) { if ($1 == "S") print "S", date, "unmeasured"; next }
@@ -91,7 +96,7 @@ ALL=$(
     [ "$(pdate_shift "$date" 0 d 2>/dev/null)" = "$date" ] || continue
     [ "$date" \> "$REPORT_DATE" ] && continue
     [ "$date" \< "$START_DATE" ] && continue
-    if [ ! -s "$date_dir/rollup.tsv" ] || [ ! -r "$date_dir/rollup.tsv" ]; then
+    if [ ! -s "$date_dir/rollup.tsv" ] || [ ! -r "$date_dir/rollup.tsv" ] || ! grep -q '^rollup_rows: ' "$date_dir/run-stats.txt" 2>/dev/null; then
       printf 'D\t%s\tunfiltered\n' "$date"
       sessions_of "$date_dir" | awk -F'\t' -v OFS='\t' -v date="$date" '$1 == "S" { print "S", date, "unmeasured" }' || exit 1
       continue
