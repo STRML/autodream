@@ -7607,15 +7607,43 @@ test_chunking_reads_the_whole_conversation_in_chunks(){
   rm -rf "$root"
 }
 
-test_threads_chunked_triage_keeps_deferred_ideas(){
-  echo "# chunking: deferred ideas from later chunks survive the real runner merge"
+test_chunked_triage_preserves_deferred_ideas_and_procedures(){
+  echo "# chunking: deferred ideas and repeated procedures survive the real runner merge"
   local root; root=$(setup_env)
   local f; f=$(mk_chunky "$root" big 60); local h; h=$(hash_of "$f"); local fd; fd=$(fdir "$root")
   export MOCK_MODE=chunked; run_chunked "$root"; unset MOCK_MODE
   local accepted_quotes; accepted_quotes=$(jq -r '[.deferred_ideas[].quote] | join("|")' "$fd/$h.json")
   local idea_from_later_chunk_present; idea_from_later_chunk_present=$(jq -r '[.deferred_ideas[].quote] | index("quote-c") != null' "$fd/$h.json")
-  assert_eq "$accepted_quotes" "quote-a|quote-b|quote-c" "test_threads_chunked_triage_keeps_deferred_ideas: accepted quotes"
+  local procedure_names; procedure_names=$(jq -r '[.procedures[].name] | join("|")' "$fd/$h.json")
+  local procedure_times; procedure_times=$(jq -r '[.procedures[] | select(.name == "sync-files") | .times] | add' "$fd/$h.json")
+  assert_eq "$accepted_quotes" "quote-a|quote-b|quote-c" "test_chunked_triage_preserves_deferred_ideas_and_procedures: accepted quotes"
   assert_eq "$idea_from_later_chunk_present" "true" "later chunks contribute"
+  assert_eq "$procedure_names" "sync-files|publish-report" "procedures preserve first-seen name order"
+  assert_eq "$procedure_times" "5" "same-name procedure counts sum across chunks"
+}
+
+test_procedures_run_writes_table_and_stats(){
+  echo "# procedures: L1 work is aggregated for L2 and counted in run stats"
+  local root; root=$(setup_env); mk_session "$root" s1
+  MOCK_PROCEDURES='[{"name":"sync-then-search","goal":"Find a record","steps":["sync","search"],"times":2,"quote":"ssh host"}]' run_dream "$root"
+  local fd; fd="$(fdir "$root")"
+  assert_file "$fd/procedures.tsv" "runner writes the procedure table"
+  assert_grep "$fd/procedures.tsv" 'sync-then-search' "L1 procedure reaches the table"
+  assert_grep "$fd/run-stats.txt" 'procedures_rows: 1' "run stats report the table row count"
+  assert_grep "$REPO/prompts/PROMPT.md" 'procedures.tsv' "L2 prompt names the exact input file"
+  rm -rf "$root"
+}
+
+test_procedures_missing_helper_is_warning(){
+  echo "# procedures: a missing helper leaves a warning and the nightly report succeeds"
+  local root; root=$(setup_env); mk_session "$root" s1
+  AUTODREAM_PROCEDURES_BIN="$root/no-procedures.sh" run_dream "$root"
+  local fd; fd="$(fdir "$root")"
+  assert_eq "$(cat "$root/run.exit")" "0" "missing optional helper does not fail the run"
+  assert_grep "$fd/run-stats.txt" 'procedures: helper missing' "run stats name the missing helper"
+  assert_no_file "$fd/procedures.tsv" "L2 cannot consume a stale table"
+  assert_file "$root/dreams/$DATE.md" "the report still lands"
+  remove_path "$root"
 }
 
 test_l1_deferred_ideas_require_explicit_deferral(){
@@ -8106,7 +8134,9 @@ test_chunking_an_omp_session_cuts_the_day_then_chunks_the_live_chain(){
 }
 
 _run test_chunking_reads_the_whole_conversation_in_chunks
-_run test_threads_chunked_triage_keeps_deferred_ideas
+_run test_chunked_triage_preserves_deferred_ideas_and_procedures
+_run test_procedures_run_writes_table_and_stats
+_run test_procedures_missing_helper_is_warning
 _run test_l1_deferred_ideas_require_explicit_deferral
 _run test_l1_tool_loop_exempts_a_bounded_repl_poll
 _run test_chunking_leaves_a_transcript_that_fits_alone
@@ -8136,7 +8166,7 @@ if [ -z "$_list" ]; then
   echo
   echo "===== unit suites ====="
 fi
-_suites="portable triage-inflight report-scripts stop-check-counts rollup l1-confine lib-project preflight adapters adapter-claude adapter-omp adapter-codex adapter-agy adapter-contract config-migrate threads-state slim-transcript session-window merge-chunks chunk-transcript apply-pins review-skip review-cmux review-prompt notes-path tmp-cleanup dream-triage cookie-cadence x-bookmarks prune-worktrees triage-candidates pending-triage report-format l2-prompt autodream-web shard ci-scope comment-ratchet"
+_suites="portable triage-inflight report-scripts stop-check-counts rollup procedures skill-share l1-confine lib-project preflight adapters adapter-claude adapter-omp adapter-codex adapter-agy adapter-contract config-migrate threads-state slim-transcript session-window merge-chunks chunk-transcript apply-pins review-skip review-cmux review-prompt notes-path tmp-cleanup dream-triage cookie-cadence x-bookmarks prune-worktrees triage-candidates pending-triage report-format l2-prompt autodream-web shard ci-scope comment-ratchet"
 [ "$(uname -s)" = Darwin ] && _suites="$_suites scheduler-label autodream-now install-review-agent install-web-agent install-dry-run install-dir install-skill"
 for _suite in $_suites; do
   _owns || continue

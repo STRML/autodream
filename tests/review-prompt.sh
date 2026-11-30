@@ -214,6 +214,18 @@ test_prompt_checks_for_work_in_flight_before_executing(){
   done
 }
 
+test_prompt_builds_or_records_skill_candidate_decisions(){
+  local root copy; root=$(setup_env); mk_report "$root" 2020-01-02 "$Q_BLOCK"
+  run_review "$root" --force 2020-01-02
+  system_prompt "$root" > "$root/sp"
+  for copy in "$root/sp" "$REPO/skills/autodream/SKILL.md" "$REPO/mods/autodream-band/hooks/lib.ts"; do
+    assert_grep "$copy" 'SKILL_CANDIDATES.md' "every triage entry point names the skill rules: ${copy##*/}"
+  done
+  for phrase in 'skill-creator' '~/.agents/skills' 'skill-share.sh' 'credentials' 'private hosts' 'autodream-note.sh' '90 days' 'not declined' 'in-flight check'; do
+    assert_grep "$REPO/prompts/SKILL_CANDIDATES.md" "$phrase" "the skill rules cover: $phrase"
+  done
+}
+
 model_arg(){ cat "$1/argv/arg7" 2>/dev/null; }
 model_flag(){ cat "$1/argv/arg6" 2>/dev/null; }
 
@@ -258,6 +270,7 @@ test_launch_prompt_is_an_instruction
 test_prompt_does_not_ask_for_the_whole_report
 test_prompt_names_the_ask_gate_metadata
 test_prompt_checks_for_work_in_flight_before_executing
+test_prompt_builds_or_records_skill_candidate_decisions
 test_missing_section_still_launches
 test_cap_is_all_or_nothing
 test_oversized_legacy_report_points_at_the_heading

@@ -102,6 +102,19 @@ assert_eq "$merged_idea_count" "3" "test_merge_chunks_preserves_deferred_ideas: 
 assert_eq "$merged_quotes" "quote-a|quote-b|quote-c" "stable deduplication"
 assert_eq "$missing_or_mistyped_field_count" "0" "optional bad field ignored"
 
+echo "# procedure facets concatenate, sum repeated names and cap at five"
+w procedure1.json '{"findings":[],"procedures":[{"name":"sync-db","goal":"Sync records","steps":["read config","sync"],"times":2,"quote":"ssh sync"},{"name":"search-logs","goal":"Search logs","steps":["fetch","grep"],"times":1,"quote":"grep error"}]}'
+w procedure2.json '{"findings":[],"procedures":[{"name":"sync-db","goal":"Sync records","steps":["read config","sync"],"times":3,"quote":"ssh sync"},{"name":"publish-report","goal":"Publish report","steps":["build","copy"],"times":1,"quote":"cp report"},{"name":"four","goal":"g","steps":["a","b"],"times":1,"quote":"q"},{"name":"five","goal":"g","steps":["a","b"],"times":1,"quote":"q"}]}'
+"$MG" --session /s "$TMP/procedure1.json" "$TMP/procedure2.json" > "$TMP/out.json"
+assert_eq "$(J '.procedures | length')" "5" "unique procedures are capped at five"
+assert_eq "$(J '[.procedures[] | select(.name == "sync-db") | .times] | add')" "5" "same procedure count sums across chunks"
+assert_eq "$(J '.procedures_partial')" "false" "every chunk measured procedures"
+w procedure3.json '{"findings":[]}'
+"$MG" --session /s "$TMP/procedure1.json" "$TMP/procedure3.json" > "$TMP/partial.json"
+assert_eq "$(jq -r '.procedures_partial' "$TMP/partial.json")" "true" "a chunk without procedures makes the session partial"
+assert_eq "$("$MG" --session /s --elided 2 "$TMP/procedure1.json" "$TMP/procedure2.json" | jq -r .procedures_partial)" "true" "an elided chunk makes the session partial"
+assert_eq "$(J '[.procedures[].name] | join(",")')" "sync-db,search-logs,publish-report,four,five" "chunk order is preserved"
+
 echo "# merge: distinct ideas can share evidence; normalized pairs dedupe"
 w pair1.json '{"findings":[],"deferred_ideas":[{"idea":"add cache","quote":"Later, cache and index"},{"idea":"add index","quote":"Later, cache and index"}]}'
 w pair2.json '{"findings":[],"deferred_ideas":[{"idea":" ADD  CACHE ","quote":" Later,  cache and index "}]}'

@@ -204,6 +204,11 @@ fi
 CHUNKER=$(find_lib chunk-transcript.sh) || CHUNKER=""
 MERGER=$(find_lib merge-chunks.sh) || MERGER=""
 ROLLUP=$(find_lib rollup.sh) || ROLLUP=""
+if [ -n "${AUTODREAM_PROCEDURES_BIN+x}" ]; then
+  PROCEDURES="$AUTODREAM_PROCEDURES_BIN"
+else
+  PROCEDURES=$(find_lib procedures.sh) || PROCEDURES=""
+fi
 L1_CONFINER=$(find_lib l1-confine.sh) || L1_CONFINER=""
 L1_CHUNKING=0
 if [ "$AUTODREAM_L1_CHUNK_BYTES" -gt 0 ] && [ -n "$CHUNKER" ] && [ -n "$MERGER" ]; then
@@ -2250,8 +2255,10 @@ compute_fanout_stats() {
   FANOUT_LARGEST=$(printf '%s' "$rows" | cut -f2 | sort | uniq -c | sort -rn | awk 'NR == 1 { print $1 }')
 }
 
+ROLLUP_WRITTEN=0
 write_rollup() {
   local out
+  ROLLUP_WRITTEN=0
   rm -f "$FINDINGS_DIR/rollup.tsv" "$FINDINGS_DIR/categories.tsv" "$FINDINGS_DIR/findings.tsv" 2>/dev/null
   if [ -z "$ROLLUP" ]; then
     log "WARNING: rollup.sh not found; L2 has no rollup.tsv to count from"
@@ -2267,10 +2274,42 @@ write_rollup() {
        printf 'rollup: failed\n' >> "$FINDINGS_DIR/run-stats.txt"
        return 0 ;;
   esac
+  ROLLUP_WRITTEN=1
   log "$out"
   printf '%s\n' "${out#rollup: }" | tr ' ' '\n' \
     | sed -n -e 's/^sandbox_sessions=\([0-9]*\)$/sandbox_sessions: \1/p' -e 's/^\([a-z_]*\)=\([0-9]*\)$/rollup_\1: \2/p' >> "$FINDINGS_DIR/run-stats.txt"
   printf 'sandbox_shape_denies_min: %s\n' "$AUTODREAM_SANDBOX_SHAPE_MIN" >> "$FINDINGS_DIR/run-stats.txt"
+}
+
+write_procedures() {
+  local out
+  rm -f "$FINDINGS_DIR/procedures.tsv" 2>/dev/null
+  if [ -e "$FINDINGS_DIR/procedures.tsv" ]; then
+    log "WARNING: the stale procedures.tsv could not be removed; L2 must not read it"
+    printf 'procedures: stale\n' >> "$FINDINGS_DIR/run-stats.txt"
+    return 0
+  fi
+  if [ "$ROLLUP_WRITTEN" != 1 ]; then
+    log "WARNING: no rollup tonight; L2 has no procedures.tsv to read"
+    printf 'procedures: no rollup\n' >> "$FINDINGS_DIR/run-stats.txt"
+    return 0
+  fi
+  if [ -z "$PROCEDURES" ] || [ ! -r "$PROCEDURES" ]; then
+    log "WARNING: procedures.sh not found; L2 has no procedures.tsv to read"
+    printf 'procedures: helper missing\n' >> "$FINDINGS_DIR/run-stats.txt"
+    return 0
+  fi
+  out=$(bash "$PROCEDURES" "$AUTODREAM_DIR/findings" "$TARGET_DATE" 14 2>>"$RUN_LOG") || out=""
+  case "$out" in
+    "procedures: rows="*) ;;
+    *) log "WARNING: procedures.sh failed; L2 has no procedures.tsv to read"
+       rm -f "$FINDINGS_DIR/procedures.tsv" 2>/dev/null
+       printf 'procedures: failed\n' >> "$FINDINGS_DIR/run-stats.txt"
+       return 0 ;;
+  esac
+  log "$out"
+  printf '%s\n' "${out#procedures: }" | tr ' ' '\n' \
+    | sed -n 's/^\([a-z_]*\)=\([0-9]*\)$/procedures_\1: \2/p' >> "$FINDINGS_DIR/run-stats.txt"
 }
 
 L1_CONFINED=no
@@ -2454,12 +2493,13 @@ dispatch_l1() { # one parallel pass; idempotent worker → only the still-missin
       fi
     fi
     sz=$(wc -c < "$readpath" | tr -d " ")
-    slimsrc=""
+    slimsrc=""; l1_blocked=0
     if [ "${sz:-0}" -gt "${AUTODREAM_SLIM_BYTES:-262144}" ] && [ -x "$SLIM" ]; then
       slimfile="$FINDINGS_DIR/$hash.slim.jsonl"
       slimsrc="$readpath"
       if AUTODREAM_SLIM_RESHAPE="${L1_CHUNKING:-0}" AUTODREAM_SLIM_FULL="${L1_CHUNKING:-0}" "$SLIM" "$readpath" "$slimfile" 2>/dev/null && [ -s "$slimfile" ]; then
         readpath="$slimfile"
+        [ "${L1_CHUNKING:-0}" = 1 ] || printf "%s\n" "$hash" >> "$FINDINGS_DIR/l1-slimmed.txt" || l1_blocked=1
         echo "slimmed: $session ($sz bytes) ($hash)" >&2
       else
         rm -f "$slimfile"; slimfile=""
@@ -2490,7 +2530,7 @@ dispatch_l1() { # one parallel pass; idempotent worker → only the still-missin
       exit 0
     fi
 
-    chunked=0; nchunks=1; elided=0; chunkroot=""; l1_blocked=0
+    chunked=0; nchunks=1; elided=0; chunkroot=""
     if [ "${L1_CHUNKING:-0}" = 1 ]; then
       csz=$(wc -c < "$readpath" | tr -d " ")
       if [ "${csz:-0}" -gt "$AUTODREAM_L1_CHUNK_BYTES" ]; then
@@ -2511,6 +2551,7 @@ dispatch_l1() { # one parallel pass; idempotent worker → only the still-missin
           rm -rf "$chunkroot/in"
           echo "WARNING: chunker failed for $session ($hash); falling back to the capped head/tail slim" >&2
           [ -n "$slimfile" ] || slimfile="$FINDINGS_DIR/$hash.slim.jsonl"
+          printf "%s\n" "$hash" >> "$FINDINGS_DIR/l1-slimmed.txt" || l1_blocked=1
           if AUTODREAM_SLIM_FULL=0 AUTODREAM_SLIM_RESHAPE=0 "$SLIM" "${slimsrc:-$readpath}" "$slimfile" 2>/dev/null && [ -s "$slimfile" ]; then
             readpath="$slimfile"
           else
@@ -3907,6 +3948,7 @@ PY
   list_repos_to_triage
 
   write_rollup
+  write_procedures
 
   thread_refresh_accepted
   run_threads_update

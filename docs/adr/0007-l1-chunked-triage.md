@@ -101,6 +101,7 @@ The per-chunk answers for one session become the one findings JSON that L2 and e
 | `findings` | Union, each tagged with its chunk. Exact duplicates on (`category`, `what`) are dropped, most severe first, capped at 10 (the schema cap). A finding with neither a category nor a `what` has no identity to merge on, so it is kept. |
 | other lists | Order-preserving union. `instructions_given` is capped at 3 (the schema cap). |
 | `deferred_ideas` | Chunk-order union by normalized (`idea`, `quote`), valid entries only, capped at 3. |
+| `procedures` | Chunk-order list by name; repeated names sum `times`, valid entries only, capped at 5. |
 | `meta` | `chunks` (how many answered) and `chunks_elided` (how many the chunker dropped). |
 
 Every read goes through the `arr`, `objs`, `strs` and `num` helpers, so a wrongly typed field is ignored. It does not abort the merge and with it the findings of every other chunk.

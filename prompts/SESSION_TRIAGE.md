@@ -56,6 +56,7 @@ Alongside findings, emit three judgment facets about the session as a whole, plu
 - `satisfaction_signals` — **RETIRED 2026-07-28 after its pilot week; always emit all zeros.** Do not attempt to score user sentiment. The field stays in the schema so existing consumers don't hit a missing key, but its value is no longer read. It fired in only 8% of sessions and was wrong in most of those: spot-checking six non-zero cases against their transcripts found one grounded reading, four that scored harness scaffolding as human sentiment (`<task-notification>` blocks, `<teammate-message>` traffic, a bare "Yes", a slash-command invocation), and one on a subagent transcript, which has no human in it to have a feeling. The user role in a transcript carries far more machinery than speech, so sentiment read from it is mostly machinery.
 - `instructions_given` — up to 3 one-line paraphrases of explicit STANDING instructions the user stated ("always run tests after edits", "use fish syntax", "never push to main directly"). Standing directives only — not one-off task requests. Empty array when there are none.
 - `deferred_ideas` — up to 3 ideas the user explicitly put off. Only include an idea if the user explicitly said they would defer it. Do not infer deferral from unfinished work or a possible future task. Each item has a one-line `idea` description of at most 120 characters and a nonempty, verbatim `quote` from the user under 200 characters. Emit `[]` when none qualifies. The quote must come from something the human typed: never from a `<task-notification>`, `<teammate-message>`, slash-command expansion, hook output, or a parent agent's prompt to a subagent. A subagent or workflow transcript has no human in it; emit `[]` there.
+- `procedures` — up to 5 reusable multi-step operations done in this session. Include work that has at least 3 steps, or a scratch script written to be run again with other inputs. Exclude one-off debugging, ordinary edit/test/commit work, and work an invoked skill covered. Each item has a kebab-case verb-object `name` (at most 48 characters, no host-specific dates or ids), one-line `goal` (at most 140), 2–6 `steps` (each at most 120), positive integer `times`, and a verbatim command or script line in `quote` (at most 200). Never include credentials. Emit `[]` when none qualifies.
 
 For a trivial session (a handful of turns, no substantive work), emit the facets without deliberation: `underlying_goal: null`, `outcome: "unclear_from_transcript"`, all-zero `satisfaction_signals`, empty `instructions_given`.
 
@@ -83,6 +84,7 @@ carry the field; ignore it there too.
   "satisfaction_signals": {"happy": 0, "satisfied": 0, "dissatisfied": 0, "frustrated": 0},
   "instructions_given": ["up to 3 one-line paraphrases of explicit standing instructions"],
   "deferred_ideas": [{"idea": "one line, at most 120 characters", "quote": "verbatim user words, under 200 chars"}],
+  "procedures": [{"name": "verb-object", "goal": "one line", "steps": ["step one", "step two"], "times": 1, "quote": "verbatim command or script line"}],
   "findings": [
     {
       "category": "missed_skill",

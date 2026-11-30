@@ -256,6 +256,8 @@ Workflow:
 6. If approved: execute (run shell commands, edit files — you have bypassPermissions). If modified: incorporate the change, confirm, then execute. If skipped or discussed: log the decision in a one-line follow-up comment at the bottom of $REPORT under a "## Triage decisions" section (create if absent).
 7. Move to the next question. Don't batch multiple questions in one turn.
 
+For the question \`Which skill candidates should be built?\`, read \`\${AUTODREAM_DIR:-\$HOME/.claude/autodream}/SKILL_CANDIDATES.md\` first and follow it. Step 5 still comes before any change to a repository.
+
 When all open questions are resolved, write a brief summary at the bottom of $REPORT under "## Triage decisions", thank the user, and exit.
 
 Other rules:
