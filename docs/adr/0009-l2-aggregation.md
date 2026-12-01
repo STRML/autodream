@@ -47,7 +47,7 @@ report: <path>
 
 - Delivery means a capture with the sentinel. The report is everything before the LAST sentinel; a capture without one is kept as a degraded report, moved aside as `.partial-<epoch>`, and retried. The open-questions marker alone is not proof of completion.
 - Pins come only from a closed block after the last sentinel, so a report that quotes the markers cannot inject one, and a block cut off before its END line proposes nothing. `apply-pins.sh` still validates every line against the authorization list fixed before any model ran.
-- The skill block follows any pins and precedes the report path line. Omit it only when there are no qualifying candidates. An unclosed or repeated trailer block, or a trailer block in a capture with two or more sentinels, leaves skill drafts unmeasured.
+- The skill block follows any pins and precedes the report path line. Omit it only when there are no qualifying candidates. The runner reads the block after the last sentinel, as it reads pins, so a block above that sentinel counts as body text. An unclosed or repeated block leaves skill drafts unmeasured.
 - The run exits 0 only for a validated delivery (sentinel plus marker); otherwise the aggregator's own non-zero status, else 1, so the launchd job sees a night that produced nothing.
 
 ## a citation is any standalone 12-hex token, so a stray token is a false alarm and never a false all-clear
