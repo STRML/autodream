@@ -30,6 +30,7 @@ SCOPE_DIGEST = re.compile(r"~[0-9a-f]{64}")
 STAGE_NAME = re.compile(r"\.stage-([1-9][0-9]*)-([0-9]+)-[a-z0-9_]+")
 PROCESS_STARTED = time.time_ns()
 PUBLISHED = "published.txt"
+DRAFTED_FIELDS = ("name", "trigger", "scope", "steps", "script")
 FILE_PATH = re.compile(r"SKILL\.md|scripts/[a-z0-9][a-z0-9._-]*|references/[a-z0-9][a-z0-9._-]*\.md")
 FRONTMATTER = re.compile(r"\A---\r?\n[\s\S]+?\r?\n---(?:\r?\n|\Z)")
 BYPASS = ("dangerouslyDisableSandbox", "--dangerously-skip-permissions", "bypassPermissions")
@@ -92,6 +93,10 @@ def draft_key(name, scope):
         return name
     suffix = scope if valid_name(scope) else "~" + hashlib.sha256(scope.encode("utf-8")).hexdigest()
     return f"{name}--{suffix}"
+
+
+def decline_key(name, scope):
+    return name if scope == "global" else f"{name}--{scope}"
 
 
 def valid_draft_key(value):
@@ -358,7 +363,7 @@ def evidence_ids(items):
 
 def unchanged(destination, candidate, evidence):
     manifest = read_manifest(destination)
-    if manifest is None or any(manifest.get(key) != candidate[key] for key in ("name", "scope")):
+    if manifest is None or any(manifest.get(key) != candidate[key] for key in DRAFTED_FIELDS):
         return False
     skill = destination / "SKILL.md"
     if not skill.is_file() or skill.is_symlink():
@@ -395,7 +400,10 @@ def record_publication(root, key):
 def exclusions(folder):
     installed = set()
     declined = set()
-    for line in optional_lines(folder / "skills-inventory.txt"):
+    inventory = optional_lines(folder / "skills-inventory.txt")
+    if not inventory:
+        raise ValueError("skills inventory is missing")
+    for line in inventory:
         if line == "# skills-inventory.txt unavailable":
             raise ValueError("skills inventory is unavailable")
         if line and not line.startswith("#"):
@@ -409,7 +417,7 @@ def exclusions(folder):
             expired = line.startswith("## Expired in ")
         if not expired:
             match = re.fullmatch(
-                r"(?:- \[[^\]]+\] (?:\(expires [^)]+\) )?)?skill candidate ([a-z0-9~-]+) declined",
+                r"(?:- \[[^\]]+\] (?:\(expires [^)]+\) )?)?skill candidate (.+) declined",
                 line.strip(),
             )
             if match:
@@ -524,6 +532,8 @@ def worker_answer(prefix, stage, candidate, transcripts, model, seconds):
     answer = stage / "answer.json"
     temporary = stage / "tmp"
     temporary.mkdir()
+    work = STATE / "work"
+    work.mkdir(exist_ok=True)
     env = dict(os.environ, TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary),
                CLAUDE_CODE_DISABLE_CLAUDE_MDS="1", DISABLE_TELEMETRY="1", DISABLE_ERROR_REPORTING="1")
     text = f"AUTODREAM_SKILL_DRAFT\n{answer}\n{request}\n\n{prompt.read_text(encoding='utf-8')}"
@@ -534,7 +544,7 @@ def worker_answer(prefix, stage, candidate, transcripts, model, seconds):
              "--print", "--model", model, "--no-session-persistence", "--tools", "Read", "Write",
              "--disable-slash-commands", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}',
              "--permission-mode", "bypassPermissions"],
-            cwd=stage, env=env, input=text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=diagnostic,
+            cwd=work, env=env, input=text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=diagnostic,
         )
         try:
             if result.returncode != 0:
@@ -555,7 +565,7 @@ def syntax_check(file, command, env=None):
 
 def check_script(file, data, cache):
     shebang = data.split(b"\n", 1)[0] if data.startswith(b"#!") else b""
-    if file.suffix in (".sh", ".bash") or re.search(rb"\b(?:ba|da|z|k)?sh\b", shebang):
+    if file.suffix in (".sh", ".bash") or re.search(rb"\b(?:ba|da)?sh\b", shebang):
         env = dict(os.environ)
         env.pop("BASH_ENV", None)
         env.pop("ENV", None)
@@ -596,7 +606,7 @@ def prepare_draft(stage, contents, candidate, evidence, day, model):
         if rel.startswith("scripts/"):
             file.chmod(0o700)
             check_script(file, data, cache)
-    manifest = {key: candidate[key] for key in ("name", "trigger", "scope")}
+    manifest = {key: candidate[key] for key in DRAFTED_FIELDS}
     manifest.update(evidence=evidence, report_date=day, model=model,
                     drafted_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
     (staged / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -644,7 +654,7 @@ def draft_candidates(root, rows, day, limit, counts, installed, declined):
         if scope == "global" and (name in installed or (AGENTS / name).is_dir() or (CLAUDE / name).is_dir()):
             skip(counts, "installed")
             continue
-        if key in declined:
+        if decline_key(name, scope) in declined:
             skip(counts, "declined")
             continue
         try:
@@ -730,10 +740,12 @@ def build(day):
                 draft_candidates(root, rows, day, limit, counts, installed, declined)
     except Unconfined as error:
         print(f"skill-drafts: {error}", file=sys.stderr)
+        print_summary(counts)
         print("skill_drafts: unconfined")
+        return
     except OSError as error:
         print(f"skill-drafts: {error}", file=sys.stderr)
-        counts["failed"] += min(limit, len(rows))
+        counts["failed"] += max(0, min(limit, len(rows)) - counts["written"] - counts["failed"])
     print_summary(counts)
 
 

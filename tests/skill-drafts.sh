@@ -25,6 +25,7 @@ setup() {
   mkdir -p "$fd" "$AUTODREAM_DIR/findings/$past" "$HOME" "$DREAMS_DIR"
   printf 'AUTODREAM_QUESTIONS_BEGIN\n## Open questions\nNone.\nAUTODREAM_QUESTIONS_END\n<!-- autodream:open-questions=0 -->\n' > "$DREAMS_DIR/$day.md"
   printf 'procedures_rows: 1\n' > "$fd/run-stats.txt"
+  printf '# skills-inventory.txt — authoritative active on-disk skill list\n' > "$fd/skills-inventory.txt"
   printf '{"type":"user","message":{"content":"sync only the output files"}}\n' > "$transcript"
   hash=$(printf '%s' "$transcript" | shasum -a 1 | cut -c1-12)
   printf '%s\n' "$transcript" > "$AUTODREAM_DIR/findings/$past/sessions.txt"
@@ -347,13 +348,29 @@ test_replace_evidence() {
     [ -z "$(find "$drafts" -name '.stage-*')" ]
 }
 
+test_unconfined_reports_once() {
+  setup unconfined-once
+  MOCK_DRAFT_REFUSE_ENGINE=1 run && [ "$(grep '^skill_drafts: ' "$out" | tail -n 1)" = 'skill_drafts: unconfined' ]
+}
+
+test_changed_candidate_redrafts() {
+  setup changed-candidate
+  run && stats 1 0 0 1 || return 1
+  jq -c '.trigger = "When syncing only changed output files"' "$rows" > "$rows.new" && mv "$rows.new" "$rows" || return 1
+  run && stats 1 0 0 1 && [ "$(jq -r .trigger "$drafts/sync-output/MANIFEST.json")" = 'When syncing only changed output files' ]
+}
+
 test_decline_is_scoped() {
   setup declined-scope
   printf '# Operator notes\n- [2026-11-29] (expires 2027-02-27) skill candidate sync-output--repo-a declined\n' > "$fd/operator-notes.md"
   candidate sync-output "$hash" | jq -c '.scope = "repo-a"' > "$rows"
   candidate sync-output "$hash" | jq -c '.scope = "repo-b"' >> "$rows"
   run && stats 1 1 0 2 && reason declined 1 || return 1
-  [ -d "$drafts/sync-output--repo-b" ] && [ ! -e "$drafts/sync-output--repo-a" ]
+  [ -d "$drafts/sync-output--repo-b" ] && [ ! -e "$drafts/sync-output--repo-a" ] || return 1
+  setup declined-literal-scope
+  printf '# Operator notes\n- [2026-11-29] (expires 2027-02-27) skill candidate sync-output--My Repo.v2 declined\n' > "$fd/operator-notes.md"
+  candidate sync-output "$hash" | jq -c '.scope = "My Repo.v2"' > "$rows"
+  run && stats 0 1 0 1 && reason declined 1 && no_worker
 }
 
 test_transcript_that_fits_is_whole() {
@@ -383,6 +400,8 @@ test_declined_or_installed() {
 
 test_unknown_exclusions_suppress_drafts() {
   setup unknown-exclusions
+  rm "$fd/skills-inventory.txt" || return 1
+  run && grep -Fxq 'skill_drafts: unmeasured' "$out" && no_worker || return 1
   printf '# skills-inventory.txt unavailable\n' > "$fd/skills-inventory.txt"
   run && grep -Fxq 'skill_drafts: unmeasured' "$out" && no_worker || return 1
   printf '# skills-inventory.txt — authoritative active on-disk skill list\n' > "$fd/skills-inventory.txt"
@@ -551,6 +570,8 @@ test_bounds_and_order() {
 
 run_case test_malformed_line
 run_case test_unconfined
+run_case test_unconfined_reports_once
+run_case test_changed_candidate_redrafts
 run_case test_partial_confinement_counts
 run_case test_retains_command_after_long_metadata
 run_case test_dense_transcript_keeps_both_ends

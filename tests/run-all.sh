@@ -7680,7 +7680,10 @@ test_skill_drafts_no_block_or_empty(){
 
 test_skill_drafts_malformed_block_is_unmeasured(){
   local draft_root draft_fd draft_rows draft_candidate block
-  for block in second repeated unclosed; do
+  setup_skill_drafts_run
+  MOCK_SKILL_BLOCK=second MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
+  assert_grep "$draft_rows" '"name":"sync-output"' "a trailer after a quoted sentinel is read from the last sentinel, as pins are"
+  for block in repeated unclosed; do
     setup_skill_drafts_run
     MOCK_SKILL_BLOCK="$block" MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
     assert_eq "$(cat "$draft_root/run.exit")" 0 "a $block skill trailer leaves the report delivered"

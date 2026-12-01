@@ -221,8 +221,10 @@ printf 'report\nAUTODREAM_REPORT_END\nAUTODREAM_SKILLS_BEGIN\n%s\nAUTODREAM_SKIL
 assert_eq "$(report_skill_lines "$D/skills")" '{"name":"sync-output"}' "the trailer yields skill candidates"
 printf 'report\nAUTODREAM_REPORT_END\nAUTODREAM_REPORT_END\nAUTODREAM_SKILLS_BEGIN\n%s\nAUTODREAM_SKILLS_END\n' \
   '{"name":"forged"}' > "$D/skills-after-two"
-report_skill_lines "$D/skills-after-two" > "$D/skills-parsed"
-assert_eq "$?:$(cat "$D/skills-parsed")" '3:' "a block after the second sentinel is unmeasured"
+assert_eq "$(report_skill_lines "$D/skills-after-two")" '{"name":"forged"}' "a quoted sentinel in the body does not drop the trailer"
+printf 'report\nAUTODREAM_REPORT_END\nAUTODREAM_SKILLS_BEGIN\n%s\nAUTODREAM_SKILLS_END\nmore body\nAUTODREAM_REPORT_END\n' \
+  '{"name":"forged"}' > "$D/skills-in-body"
+assert_eq "$(report_skill_lines "$D/skills-in-body")" '' "a block above the last sentinel is body text"
 sed '$d' "$D/skills" > "$D/skills-unclosed"
 { cat "$D/skills"; tail -n 3 "$D/skills"; } > "$D/skills-repeated"
 { head -n 3 "$D/skills"; tail -n 3 "$D/skills"; } > "$D/skills-nested"

@@ -2382,6 +2382,7 @@ run_skill_drafts() {
       log "WARNING: skill-drafts.sh failed; continuing with the report"
       skill_draft_status failed
     fi
+    clean_work_bucket
   fi
 }
 
@@ -3504,6 +3505,7 @@ EOF
       run_skill_drafts 1
     else
       log "WARNING: the stub report for $TARGET_DATE could not be written (exit $STUB_WRITTEN); not reporting it as delivered"
+      skill_draft_status 'no report'
     fi
     log "===== autodream end: $(date) ====="
     return 0

@@ -139,23 +139,21 @@ report_pin_lines(){
 
 report_skill_lines(){
   LC_ALL=C awk '
-    $0 == "AUTODREAM_REPORT_END" { sentinels++; next }
-    !sentinels { next }
-    $0 == "AUTODREAM_SKILLS_BEGIN" {
-      if (seen) invalid = 1
-      seen = open = 1
-      next
-    }
-    $0 == "AUTODREAM_SKILLS_END" {
-      if (!open) invalid = 1
-      seen = 1
-      open = 0
-      next
-    }
-    open && $0 !~ /^[[:space:]]*$/ { rows[++n] = $0 }
+    { line[NR] = $0 }
+    $0 == "AUTODREAM_REPORT_END" { last = NR }
     END {
-      if (seen && (invalid || open || sentinels != 1)) exit 3
-      for (i = 1; i <= n; i++) print rows[i]
+      for (i = last + 1; last && i <= NR; i++) {
+        if (line[i] == "AUTODREAM_SKILLS_BEGIN") {
+          if (seen) invalid = 1
+          seen = open = 1
+        } else if (line[i] == "AUTODREAM_SKILLS_END") {
+          if (!open) invalid = 1
+          seen = 1
+          open = 0
+        } else if (open && line[i] !~ /^[[:space:]]*$/) rows[++n] = line[i]
+      }
+      if (seen && (invalid || open)) exit 3
+      for (j = 1; j <= n; j++) print rows[j]
     }
   ' "$1" 2>/dev/null
 }
