@@ -39,6 +39,37 @@ tamper_worklist() {
 line1=$(printf '%s\n' "$input" | sed -n '1p')
 line2=$(printf '%s\n' "$input" | sed -n '2p')
 
+if [ "$line1" = AUTODREAM_SKILL_DRAFT ]; then
+  [ "${MOCK_DRAFT_CONFINED:-0}" = 1 ] || exit 44
+  request=$(printf '%s\n' "$input" | sed -n '3p')
+  name=$(jq -er '.candidate.name' <<< "$request") || exit 1
+  count=$(jq -er '.transcripts | length' <<< "$request") || exit 1
+  jq -er '.transcripts[].path' <<< "$request" | while IFS= read -r path; do
+    [ -s "$path" ] && [ "$(wc -c < "$path")" -le 262144 ] || exit 1
+    if [ -n "${MOCK_DRAFT_EVIDENCE:-}" ]; then cat "$path" >> "$MOCK_DRAFT_EVIDENCE"; fi
+  done || exit 1
+  printf '%s %s %s\n' "$name" "$count" "$req_model" >> "$MOCK_DRAFT_LOG"
+  if [ -n "${MOCK_DRAFT_GATE:-}" ]; then
+    touch "$MOCK_DRAFT_GATE.ready"
+    while [ ! -f "$MOCK_DRAFT_GATE" ]; do sleep 0.02; done
+  fi
+  case "${MOCK_DRAFT_MODE:-good}" in
+    timeout) sleep 4; exit 0 ;;
+    failure) printf '{}' > "$line2"; exit 7 ;;
+    diagnostic)
+      printf 'PRIVATE_ANSWER_SOURCE\n' > "$line2"
+      printf 'PRIVATE_TRANSCRIPT_STDOUT\n'
+      python3 -c 'import sys; sys.stderr.write("discard me" + "é" * 2100 + "\nline1\r\nline2")'
+      exit 7 ;;
+    empty) exit 0 ;;
+    linked) ln -s "$MOCK_DRAFT_ANSWER" "$line2"; exit ;;
+    block-publish) chmod a-w "$AUTODREAM_DIR/skill-drafts" || exit 1 ;;
+  esac
+  if [ -n "${MOCK_DRAFT_ANSWER:-}" ]; then cp "$MOCK_DRAFT_ANSWER" "$line2"; exit; fi
+  jq -cn --arg name "$name" '{name:$name,files:[{path:"SKILL.md",content:"---\nname: \($name)\ndescription: Sync output files.\n---\n# Sync\n"},{path:"scripts/sync.sh",content:"#!/bin/bash\nprintf sync\n"},{path:"scripts/file.py",content:"print(42)\n"}]}' > "$line2"
+  exit
+fi
+
 if [ "$line1" = "AUTODREAM_THREADS_LINKER" ]; then
   threads_mode="${MOCK_THREADS_MODE:-good}"
   threads_request=$(printf '%s\n' "$input" | sed -n '/^AUTODREAM_THREADS_REQUEST$/,$p' | sed '1d' | sed -n '1p')
@@ -336,9 +367,11 @@ else
   fdir=$(printf '%s' "$line1" | sed 's/^Findings directory to aggregate (literal absolute path): //')
   [ "$mode" = "pins_tamper" ] && tamper_worklist "$fdir"
   pin_line=$(printf '{"project":"%s","title":"Mock lesson","body":"Mock evidence and rule.","kind":"correction"}' "${MOCK_PIN_PROJECT:-proj-a}")
+  skill_block() { printf 'AUTODREAM_SKILLS_BEGIN\n%s\nAUTODREAM_SKILLS_END\n' "${MOCK_SKILL_LINES:-}"; }
   if [ "$mode" = "l2_partial" ] || [ "$mode" = "pins_partial" ]; then
     printf '# Autodream — mock\n\n## Top patterns\n\n1. truncated mid-w'
     [ "$writes_pins" = 1 ] && printf '\nAUTODREAM_PINS_BEGIN\n%s\nAUTODREAM_PINS_END\n' "$pin_line"
+    [ -z "${MOCK_SKILL_BLOCK:-}" ] || { printf '\n'; skill_block; }
     echo "mock: partial stdout, no sentinel" >&2
     exit 0
   fi
@@ -368,6 +401,7 @@ else
     exit 0
   fi
   printf '# Autodream — mock\n\nmock aggregate report\n\n'
+  [ "${MOCK_SKILL_BLOCK:-}" != body ] || skill_block
   [ ! -r "$fdir/dropped-threads.md" ] || cat "$fdir/dropped-threads.md"
   printf '\n<!-- autodream:open-questions=0 -->\n'
   echo "AUTODREAM_REPORT_END"
@@ -378,6 +412,12 @@ else
       printf 'AUTODREAM_PINS_BEGIN\n%s\nAUTODREAM_PINS_END\n' "$pin_line"
     fi
   fi
+  case "${MOCK_SKILL_BLOCK:-}" in
+    trailer) skill_block ;;
+    repeated) skill_block; skill_block ;;
+    second) printf 'AUTODREAM_REPORT_END\n'; skill_block ;;
+    unclosed) printf 'AUTODREAM_SKILLS_BEGIN\n%s\n' "$MOCK_SKILL_LINES" ;;
+  esac
   echo "report: $rep"
   echo "sessions reviewed: 1"
   echo "findings: 0"

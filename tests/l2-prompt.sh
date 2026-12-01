@@ -29,7 +29,7 @@ mk_tree(){ # $1=name $2=with-prompt(1|0)
 sys_prompt_of(){ python3 -I -c 'import sys; a = sys.stdin.buffer.read().split(b"\0"); sys.stdout.buffer.write(a[a.index(b"--append-system-prompt") + 1])'; }
 
 echo "# the file states the grammar the report parser reads"
-for tok in AUTODREAM_REPORT_END AUTODREAM_PINS_BEGIN AUTODREAM_PINS_END "line 1 of the prompt" "line 2 of the prompt"; do
+for tok in AUTODREAM_REPORT_END AUTODREAM_PINS_BEGIN AUTODREAM_PINS_END "line 1 of the prompt" "Report destination line"; do
   case "$WANT" in *"$tok"*) ok "L2_SYSTEM.txt names $tok" ;; *) no "L2_SYSTEM.txt does not name $tok" ;; esac
 done
 

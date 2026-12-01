@@ -6127,8 +6127,14 @@ test_unavailable_skills_inventory_says_so(){
   local root; root=$(setup_env); mk_session "$root" sess1
   local ad="$root/adapters"; cp -R "$REPO/adapters" "$ad"
   sed -i.bak 's|^  skills-inventory)$|  skills-inventory)\n    exit 1|' "$ad/claude/adapter.sh"; rm -f "$ad/claude/adapter.sh.bak"
-  export ADAPTERS_ROOT="$ad"; AUTODREAM_ADAPTERS=claude run_dream_omp "$root"; unset ADAPTERS_ROOT
+  local candidate
+  candidate=$(jq -cn --arg date "$DATE" --arg hash "$(hash_of "$root/projects/proj-a/sess1.jsonl")" \
+    '{name:"sync-output",trigger:"Sync output",scope:"global",evidence:[{date:$date,hash:$hash}],steps:["list","sync"],script:null}')
+  ADAPTERS_ROOT="$ad" AUTODREAM_ADAPTERS=claude L1_CONFINE_TOOL=missing \
+    MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$candidate" run_dream_omp "$root"
   assert_grep "$(fdir "$root")/skills-inventory.txt" '^# skills-inventory.txt unavailable' "the sentinel line is written"
+  assert_file "$(fdir "$root")/skill-candidates.jsonl" "the valid candidate stays available for triage"
+  assert_grep "$(fdir "$root")/run-stats.txt" '^skill_drafts: unmeasured$' "the sentinel suppresses draft workers"
   rm -rf "$root"
 }
 
@@ -7646,6 +7652,191 @@ test_procedures_missing_helper_is_warning(){
   remove_path "$root"
 }
 
+setup_skill_drafts_run(){
+  draft_root=$(setup_env)
+  mk_session "$draft_root" s1
+  draft_fd=$(fdir "$draft_root")
+  draft_rows="$draft_fd/skill-candidates.jsonl"
+  mkdir -p "$draft_fd"
+  draft_candidate='{"name":"sync-output","trigger":"Sync output","scope":"global","evidence":[{"date":"2020-01-02","hash":"aaaaaaaaaaaa"}],"steps":["list","sync"],"script":null}'
+}
+
+test_skill_drafts_no_block_or_empty(){
+  local draft_root draft_fd draft_rows draft_candidate block counts
+  setup_skill_drafts_run
+  for block in '' trailer body; do
+    printf 'previous run\n' > "$draft_rows"
+    MOCK_SKILL_BLOCK="$block" MOCK_SKILL_LINES="$([ "$block" = trailer ] || printf '%s' "$draft_candidate")" \
+      AUTODREAM_FORCE=1 run_dream "$draft_root"
+    counts=$(find "$draft_fd" -name 'skill-candidates.jsonl.stale-*' | wc -l | tr -d ' ')
+    if [ -e "$draft_rows" ] || [ "$counts" -eq 0 ] ||
+       ! grep -Fxq 'skill_drafts: written=0 skipped=0 failed=0 candidates=0' "$draft_fd/run-stats.txt"; then
+      no "ignored block $block retires the stale candidate file and counts zero"
+      return
+    fi
+  done
+  ok "absent, empty and misplaced blocks cannot reuse old candidates"
+}
+
+test_skill_drafts_malformed_block_is_unmeasured(){
+  local draft_root draft_fd draft_rows draft_candidate block
+  setup_skill_drafts_run
+  MOCK_SKILL_BLOCK=second MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
+  assert_grep "$draft_rows" '"name":"sync-output"' "a trailer after a quoted sentinel is read from the last sentinel, as pins are"
+  for block in repeated unclosed; do
+    setup_skill_drafts_run
+    MOCK_SKILL_BLOCK="$block" MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
+    assert_eq "$(cat "$draft_root/run.exit")" 0 "a $block skill trailer leaves the report delivered"
+    assert_no_file "$draft_rows" "a $block skill trailer publishes no candidates"
+    assert_grep "$draft_fd/run-stats.txt" '^skill_drafts: unmeasured$' "a $block skill trailer leaves counts unmeasured"
+  done
+}
+
+test_skill_drafts_early_abort_preserves_candidates(){
+  local draft_root draft_fd draft_rows draft_candidate
+  setup_skill_drafts_run
+  printf '%s\n' "$draft_candidate" > "$draft_rows"
+  mk_report "$draft_root/dreams/$DATE.md"
+  cp "$draft_root/dreams/$DATE.md" "$draft_root/before.md"
+  AUTODREAM_FORCE=1 AUTODREAM_PREFLIGHT_FORCE_MISSING=jq run_dream "$draft_root"
+  assert_eq "$(cat "$draft_root/run.exit")" 1 "the forced rebuild aborted at preflight"
+  assert_eq "$(cat "$draft_rows" 2>/dev/null)" "$draft_candidate" "preflight abort preserves the previous candidates"
+  cmp -s "$draft_root/before.md" "$draft_root/dreams/$DATE.md" &&
+    ok "preflight abort preserves the previous report" || no "preflight abort changed the previous report"
+}
+
+test_skill_drafts_incomplete_report(){
+  local draft_root draft_fd draft_rows draft_candidate
+  setup_skill_drafts_run
+  printf 'previous run\n' > "$draft_rows"
+  mk_report "$draft_root/dreams/$DATE.md"
+  AUTODREAM_FORCE=1 MOCK_MODE=l2_partial MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
+  if [ ! -e "$draft_rows" ] && [ ! -e "$draft_root/autodream/skill-drafts" ] &&
+     [ -n "$(find "$draft_root/dreams" -name "$DATE.md.stale-*")" ] &&
+     [ ! -e "$draft_root/dreams/$DATE.md" ] && grep -Fxq 'skill_drafts: no report' "$draft_fd/run-stats.txt"; then
+    ok "a rejected report retires stale candidates without dispatching drafts"
+  else no "a rejected report retires stale candidates without dispatching drafts"; fi
+}
+
+test_skill_drafts_candidate_write_failure(){
+  local draft_root draft_fd draft_rows draft_candidate
+  setup_skill_drafts_run
+  mkdir -p "$draft_root/reject-mv"
+  cat > "$draft_root/reject-mv/mv" <<'EOF'
+#!/bin/bash
+for last; do :; done
+case "$last" in */skill-candidates.jsonl) exit 1 ;; esac
+exec /bin/mv "$@"
+EOF
+  chmod +x "$draft_root/reject-mv/mv"
+  PATH="$draft_root/reject-mv:$PATH" MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
+  if [ "$(cat "$draft_root/run.exit")" = 0 ] && [ ! -e "$draft_rows" ] &&
+     [ -z "$(find "$draft_fd" -name 'skill-candidates.jsonl.tmp*')" ] &&
+     grep -Fxq 'skill_drafts: failed' "$draft_fd/run-stats.txt" && grep -q 'WARNING:.*skill-candidates.jsonl' "$draft_root/run.out"; then
+    ok "publication failure warns and leaves no readable partial"
+  else no "publication failure warns and leaves no readable partial"; fi
+}
+
+test_skill_drafts_unmeasured_procedures(){
+  local draft_root draft_fd draft_rows draft_candidate
+  setup_skill_drafts_run
+  AUTODREAM_PROCEDURES_BIN="$draft_root/missing" MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
+  if [ "$(cat "$draft_root/run.exit")" = 0 ] && [ ! -e "$draft_root/autodream/skill-drafts" ] &&
+     grep -Fxq 'skill_drafts: unmeasured' "$draft_fd/run-stats.txt"; then
+    ok "a failed procedure collection suppresses draft workers"
+  else no "a failed procedure collection suppresses draft workers"; fi
+}
+
+test_skill_drafts_missing_helper(){
+  local draft_root draft_fd draft_rows draft_candidate
+  setup_skill_drafts_run
+  AUTODREAM_SKILL_DRAFTS_BIN="$draft_root/missing" MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
+  if [ "$(cat "$draft_root/run.exit")" = 0 ] && [ "$(cat "$draft_rows" 2>/dev/null)" = "$draft_candidate" ] &&
+     grep -Fxq 'skill_drafts: helper missing' "$draft_fd/run-stats.txt"; then
+    ok "a missing helper preserves the report and its candidates"
+  else no "a missing helper preserves the report and its candidates"; fi
+}
+
+test_skill_drafts_complete_delivery(){
+  local draft_root draft_fd draft_rows draft_candidate
+  setup_skill_drafts_run
+  cat > "$draft_root/helper" <<'EOF'
+#!/bin/bash
+[ -f "$DREAMS_DIR/$1.md" ] && [ -s "$AUTODREAM_DIR/findings/$1/skill-candidates.jsonl" ] || exit 1
+printf 'skill_drafts: written=1 skipped=0 failed=0 candidates=1\n'
+EOF
+  AUTODREAM_SKILL_DRAFTS_BIN="$draft_root/helper" MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
+  if [ "$(cat "$draft_root/run.exit")" = 0 ] && [ "$(cat "$draft_rows" 2>/dev/null)" = "$draft_candidate" ] &&
+     grep -Fxq 'skill_drafts: written=1 skipped=0 failed=0 candidates=1' "$draft_fd/run-stats.txt" &&
+     ! grep -q 'AUTODREAM_SKILLS_BEGIN' "$draft_root/dreams/$DATE.md"; then
+    ok "a delivered report hands an atomic candidate file to the helper"
+  else no "a delivered report hands an atomic candidate file to the helper"; fi
+}
+
+test_skill_drafts_run_after_report_delivery(){
+  local draft_root draft_fd draft_rows draft_candidate mode
+  for mode in report stub; do
+    setup_skill_drafts_run
+    if [ "$mode" = stub ]; then
+      rm "$draft_root/projects/proj-a/s1.jsonl"
+      printf '%s\n' "$draft_candidate" > "$draft_rows"
+    else
+      mk_session_with_cwd "$draft_root" s1 "$(cd "$draft_root/projects/proj-a" && pwd -P)" proj-a
+    fi
+    printf '#!/bin/bash\ntouch "%s/streaks"\n' "$draft_root" > "$draft_root/autodream/question-streaks.sh"
+    printf '#!/bin/bash\ntouch "%s/notify"\n' "$draft_root" > "$draft_root/autodream/notify.sh"
+    printf '#!/bin/bash\ntouch "%s/vault-$1"\n' "$draft_root" > "$draft_root/vault"
+    chmod +x "$draft_root/autodream/"*.sh "$draft_root/vault"
+    cat > "$draft_root/helper" <<'EOF'
+#!/bin/bash
+root=${AUTODREAM_DIR%/*}
+fdir="$AUTODREAM_DIR/findings/$1"
+grep -Fxq 'draft-test delivered' "$AUTODREAM_DIR/logs/run-$1.outcome" && [ -f "$root/streaks" ] || exit 1
+if [ -s "$fdir/skill-candidates.jsonl" ]; then
+  [ -s "$root/sm-calls.jsonl" ] && [ -f "$root/notify" ] && [ -f "$root/vault-archive" ] &&
+    [ -f "$DREAMS_DIR/$1.triage.md" ] &&
+    grep -q '^citations_total: ' "$fdir/run-stats.txt" || exit 1
+else
+  grep -q '^No sessions were triaged' "$DREAMS_DIR/$1.md" || exit 1
+fi
+printf 'skill_drafts: helper ran after delivery\n'
+EOF
+    AUTODREAM_RUN_TOKEN=draft-test AUTODREAM_TRIAGE=1 AUTODREAM_VAULT_BIN="$draft_root/vault" \
+      AUTODREAM_SKILL_DRAFTS_BIN="$draft_root/helper" MOCK_MODE=pins MOCK_SKILL_BLOCK=trailer \
+      MOCK_SKILL_LINES="$draft_candidate" pins_run "$draft_root"
+    assert_eq "$(cat "$draft_root/run.exit")" 0 "$mode delivers successfully"
+    assert_grep "$draft_fd/run-stats.txt" '^skill_drafts: helper ran after delivery$' "$mode starts drafting after the delivery steps"
+    if awk '/skill_drafts: helper ran after delivery/ { getline; if ($0 ~ /===== autodream end:/) done = 1 }
+            END { exit !done }' "$draft_root/autodream/logs/run-$DATE.log"; then
+      ok "$mode logs the end immediately after drafting"
+    else
+      no "$mode logs the end immediately after drafting"
+    fi
+  done
+}
+
+test_skill_drafts_unconfined_counts_reach_run_stats(){
+  local draft_root draft_fd draft_rows draft_candidate
+  setup_skill_drafts_run
+  draft_candidate=$(jq -c --arg hash "$(hash_of "$draft_root/projects/proj-a/s1.jsonl")" '.evidence[0].hash = $hash' <<< "$draft_candidate")
+  L1_CONFINE_TOOL=missing MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
+  assert_grep "$draft_fd/run-stats.txt" '^skill_drafts: unconfined$' "run-stats carries the confinement status"
+  assert_grep "$draft_fd/run-stats.txt" '^skill_drafts: written=0 skipped=0 failed=1 candidates=1$' "run-stats carries the refusal counts"
+}
+
+test_skill_drafts_l1_cannot_widen_worklist(){
+  local draft_root draft_fd draft_rows draft_candidate forged
+  setup_skill_drafts_run
+  forged="$draft_root/forged.jsonl"
+  printf '{"type":"user","message":{"content":"not enumerated"}}\n' > "$forged"
+  draft_candidate=$(jq -c --arg hash "$(hash_of "$forged")" '.evidence[0].hash = $hash' <<< "$draft_candidate")
+  MOCK_MODE=pins_tamper_l1 MOCK_FORGED_SESSION="$forged" MOCK_SKILL_BLOCK=trailer \
+    MOCK_SKILL_LINES="$draft_candidate" L1_CONFINE_TOOL=missing run_dream "$draft_root"
+  assert_grep "$draft_fd/sessions.txt" '^.*/forged.jsonl$' "the unconfined L1 fixture appended a session"
+  assert_grep "$draft_fd/run-stats.txt" '^skill_drafts: written=0 skipped=0 failed=1 candidates=1$' \
+    "drafting refuses the changed worklist before probing confinement"
+}
+
 test_l1_deferred_ideas_require_explicit_deferral(){
   echo "# triage prompt: deferred ideas require explicit user evidence"
   local prompt="$REPO/prompts/SESSION_TRIAGE.md"
@@ -8137,6 +8328,17 @@ _run test_chunking_reads_the_whole_conversation_in_chunks
 _run test_chunked_triage_preserves_deferred_ideas_and_procedures
 _run test_procedures_run_writes_table_and_stats
 _run test_procedures_missing_helper_is_warning
+_run test_skill_drafts_no_block_or_empty
+_run test_skill_drafts_malformed_block_is_unmeasured
+_run test_skill_drafts_early_abort_preserves_candidates
+_run test_skill_drafts_incomplete_report
+_run test_skill_drafts_candidate_write_failure
+_run test_skill_drafts_unmeasured_procedures
+_run test_skill_drafts_missing_helper
+_run test_skill_drafts_complete_delivery
+_run test_skill_drafts_run_after_report_delivery
+_run test_skill_drafts_unconfined_counts_reach_run_stats
+_run test_skill_drafts_l1_cannot_widen_worklist
 _run test_l1_deferred_ideas_require_explicit_deferral
 _run test_l1_tool_loop_exempts_a_bounded_repl_poll
 _run test_chunking_leaves_a_transcript_that_fits_alone
@@ -8166,7 +8368,7 @@ if [ -z "$_list" ]; then
   echo
   echo "===== unit suites ====="
 fi
-_suites="portable triage-inflight report-scripts stop-check-counts rollup procedures skill-share l1-confine lib-project preflight adapters adapter-claude adapter-omp adapter-codex adapter-agy adapter-contract config-migrate threads-state slim-transcript session-window merge-chunks chunk-transcript apply-pins review-skip review-cmux review-prompt notes-path tmp-cleanup dream-triage cookie-cadence x-bookmarks prune-worktrees triage-candidates pending-triage report-format l2-prompt autodream-web shard ci-scope comment-ratchet"
+_suites="portable triage-inflight report-scripts stop-check-counts rollup procedures skill-share skill-drafts l1-confine lib-project preflight adapters adapter-claude adapter-omp adapter-codex adapter-agy adapter-contract config-migrate threads-state slim-transcript session-window merge-chunks chunk-transcript apply-pins review-skip review-cmux review-prompt notes-path tmp-cleanup dream-triage cookie-cadence x-bookmarks prune-worktrees triage-candidates pending-triage report-format l2-prompt autodream-web shard ci-scope comment-ratchet"
 [ "$(uname -s)" = Darwin ] && _suites="$_suites scheduler-label autodream-now install-review-agent install-web-agent install-dry-run install-dir install-skill"
 for _suite in $_suites; do
   _owns || continue

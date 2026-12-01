@@ -10,9 +10,8 @@ Two-layer pipeline:
       running SESSION_TRIAGE.md → writes one findings.json per session.
   L2: One `claude` (CLI default model) running PROMPT.md with Glob and Read only → reads
       all findings JSONs and prints the report on stdout, ending with AUTODREAM_REPORT_END,
-      then an optional AUTODREAM_PINS_BEGIN/END block. run.sh is the only writer: it strips
-      the sentinel into $DREAMS_DIR/YYYY-MM-DD.md, writes pins.jsonl from the block, and
-      stores the pins in Mnemopi via apply-pins.sh.
+      then optional pin and skill candidate blocks. run.sh writes the report and
+      sidecars, applies pins to Mnemopi, and calls skill-drafts.sh after delivery.
 
 Usage:
   ./run.sh             # process yesterday
@@ -56,6 +55,11 @@ Environment overrides (all optional):
   AUTODREAM_L1_WARMUP_TIMEOUT seconds before the warmup is killed    default: 120
                        Must be a positive integer (0 would disable the deadline).
   AUTODREAM_L2_ATTEMPTS max L2 attempts to produce a report        default: 3
+  AUTODREAM_SKILL_DRAFTS  set 0 to skip drafting after delivery    default: 1
+  AUTODREAM_SKILL_DRAFTS_MAX  max worker attempts per report      default: 5
+  AUTODREAM_SKILL_DRAFT_MODEL  Claude model for the draft worker   default: claude-sonnet-5-5
+  AUTODREAM_SKILL_DRAFT_TIMEOUT  seconds per draft worker          default: 600
+                       Must be positive. Needs timeout or gtimeout on PATH.
   AUTODREAM_RETRY_WAIT seconds to pause between retry rounds       default: 60
   AUTODREAM_NETCHECK   set 0 to skip waiting-for-network on retry  default: 1
   AUTODREAM_ADAPTERS   harnesses to scan: names (space/comma) or all   default: claude

@@ -216,6 +216,25 @@ assert_eq "$(report_pin_lines "$D/unclosed")" "" "a block cut off before its END
 assert_eq "$(report_pin_lines "$D/twosent")" "" "a block quoted in the body cannot inject a pin"
 assert_eq "$(report_pin_lines "$D/pinsabove")" "" "a block above the sentinel is body text"
 
+printf 'report\nAUTODREAM_REPORT_END\nAUTODREAM_SKILLS_BEGIN\n%s\nAUTODREAM_SKILLS_END\n' \
+  '{"name":"sync-output"}' > "$D/skills"
+assert_eq "$(report_skill_lines "$D/skills")" '{"name":"sync-output"}' "the trailer yields skill candidates"
+printf 'report\nAUTODREAM_REPORT_END\nAUTODREAM_REPORT_END\nAUTODREAM_SKILLS_BEGIN\n%s\nAUTODREAM_SKILLS_END\n' \
+  '{"name":"forged"}' > "$D/skills-after-two"
+assert_eq "$(report_skill_lines "$D/skills-after-two")" '{"name":"forged"}' "a quoted sentinel in the body does not drop the trailer"
+printf 'report\nAUTODREAM_REPORT_END\nAUTODREAM_SKILLS_BEGIN\n%s\nAUTODREAM_SKILLS_END\nmore body\nAUTODREAM_REPORT_END\n' \
+  '{"name":"forged"}' > "$D/skills-in-body"
+assert_eq "$(report_skill_lines "$D/skills-in-body")" '' "a block above the last sentinel is body text"
+sed '$d' "$D/skills" > "$D/skills-unclosed"
+{ cat "$D/skills"; tail -n 3 "$D/skills"; } > "$D/skills-repeated"
+{ head -n 3 "$D/skills"; tail -n 3 "$D/skills"; } > "$D/skills-nested"
+for malformed in unclosed repeated nested; do
+  report_skill_lines "$D/skills-$malformed" > "$D/skills-parsed"
+  assert_eq "$?:$(cat "$D/skills-parsed")" '3:' "a $malformed skill block is unmeasured"
+done
+report_skill_lines "$D/normal" > "$D/skills-parsed"
+assert_eq "$?:$(cat "$D/skills-parsed")" '0:' "an absent skill block has zero candidates"
+
 echo "# a helper hands its awk status to the caller, so a stage-and-rename chain stops on failure"
 report_body "$D/missing" >/dev/null 2>&1; assert_eq "$?" "$(old_body "$D/missing" >/dev/null 2>&1; echo $?)" "a missing file fails the same way"
 

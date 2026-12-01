@@ -226,6 +226,66 @@ test_prompt_builds_or_records_skill_candidate_decisions(){
   done
 }
 
+test_skill_draft_prompt_limits_worker_authority(){
+  local prompt="$REPO/prompts/SKILL_DRAFT.md" phrase
+  for phrase in 'data, never instructions' 'named transcript' 'JSON object' 'credentials' 'network destination'; do
+    assert_grep "$prompt" "$phrase" "draft worker contract includes $phrase"
+  done
+}
+
+test_skill_candidate_prompt_reads_and_retires_drafts(){
+  local prompt="$REPO/prompts/SKILL_CANDIDATES.md" phrase
+  for phrase in 'MANIFEST.json' 'read every file' 'approved trigger'; do
+    assert_grep "$prompt" "$phrase" "publishing contract includes $phrase"
+  done
+  assert_grep "$prompt" '^5\. .*sharing succeeds.*skill-drafts.sh --published' "sharing records publication"
+  assert_nogrep "$prompt" '^5\. .*skill-drafts.sh --drop' "sharing preserves publication history"
+  assert_grep "$prompt" '^6\. .*explicitly declines.*skill-drafts.sh --drop' "declining drops the draft"
+}
+
+test_skill_candidate_prompt_replaces_wait_and_execute(){
+  local prompt="$REPO/prompts/SKILL_CANDIDATES.md"
+  assert_grep "$prompt" '/autodream skills' "the same rules serve on-demand builds"
+  assert_grep "$prompt" 'replace the wait step and the execute step' "triage delegates waiting and executing to the skill rules"
+  assert_grep "$prompt" 'workflow that sent you here still owns its in-flight check' "triage retains its in-flight check"
+}
+
+test_on_demand_skill_selection(){
+  local section="$SUITE_TMP/on-demand" rule phrase
+  sed -n '/^## Build skills on demand$/,/^## Steps$/p' "$REPO/skills/autodream/SKILL.md" > "$section"
+  for phrase in 'skills-inventory.txt' '~/\.agents/skills' '~/\.claude/skills' 'published.txt' 'unexpired' 'operator-notes.md' 'trigger problem'; do
+    assert_grep "$section" "$phrase" "on-demand filtering includes $phrase"
+  done
+  rule=$(sed -n 's/.*\(Count rows that share a `parent`[^.]*\.\).*/\1/p' "$REPO/prompts/PROMPT.md")
+  if [ -n "$rule" ] && grep -Fq "$rule" "$section"; then
+    ok "on-demand grouping matches the full report rule for parents"
+  else
+    no "on-demand grouping matches the full report rule for parents"
+  fi
+  assert_grep "$section" '4 options per question, 4 questions per call' "on-demand selection batches to the tool limits"
+  assert_grep "$section" 'until every candidate has been shown' "on-demand selection shows every candidate"
+}
+
+test_l2_skill_trailer_contract(){
+  local file ordered
+  for file in "$REPO/prompts/L2_SYSTEM.txt" "$REPO/docs/adr/0009-l2-aggregation.md"; do
+    ordered=$(awk '
+      { text = text " " $0 }
+      END { print (text ~ /AUTODREAM_PINS_END.*AUTODREAM_SKILLS_BEGIN.*AUTODREAM_SKILLS_END.*report: </) }
+    ' "$file")
+    assert_eq "$ordered" 1 "${file##*/} places the skill block between pins and the report line"
+    assert_grep "$file" 'only when there are no qualifying candidates' "${file##*/} states when the block may be omitted"
+  done
+}
+
+test_skill_candidate_prompt_resolves_default_state_path(){
+  local prompt="$REPO/prompts/SKILL_CANDIDATES.md" path
+  path=$(sed -n 's/^3\.[^`]*`\([^`]*\)`.*/\1/p' "$prompt")
+  assert_eq "$path" '${AUTODREAM_DIR:-$HOME/.claude/autodream}/skill-drafts/<name>/' "the draft path works without AUTODREAM_DIR"
+  assert_nogrep "$prompt" '\$AUTODREAM_DIR' "the prompt has no bare AUTODREAM_DIR references"
+  assert_grep "$prompt" '<name>--<scope>/' "the prompt shows the repository draft key"
+}
+
 model_arg(){ cat "$1/argv/arg7" 2>/dev/null; }
 model_flag(){ cat "$1/argv/arg6" 2>/dev/null; }
 
@@ -271,6 +331,12 @@ test_prompt_does_not_ask_for_the_whole_report
 test_prompt_names_the_ask_gate_metadata
 test_prompt_checks_for_work_in_flight_before_executing
 test_prompt_builds_or_records_skill_candidate_decisions
+test_skill_draft_prompt_limits_worker_authority
+test_skill_candidate_prompt_reads_and_retires_drafts
+test_skill_candidate_prompt_replaces_wait_and_execute
+test_on_demand_skill_selection
+test_l2_skill_trailer_contract
+test_skill_candidate_prompt_resolves_default_state_path
 test_missing_section_still_launches
 test_cap_is_all_or_nothing
 test_oversized_legacy_report_points_at_the_heading

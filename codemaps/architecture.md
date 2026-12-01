@@ -46,6 +46,7 @@ bin/run.sh  TARGET_DATE
       │       writes dreams/<date>.md; may write findings/<date>/pins.jsonl (proposed pins)
       │
       ├─ pin-projects.tsv (project → cwd) + bin/apply-pins.sh → shared Mnemopi store
+      ├─ skill-candidates.jsonl → bin/skill-drafts.sh → skill-drafts/<name>/ (confined draft, pending approval)
       ├─ notify.sh → open-questions inbox file ($AUTODREAM_OPEN, default `open`)
       └─ question-streaks.sh update → question-streaks.tsv
             at AUTODREAM_QUESTION_ESCALATE_AT consecutive reports: a second banner
@@ -97,6 +98,8 @@ charts with accessible labels and value tables. Category totals use severity=all
 | `bin/root-probe.sh` | detect the `~/.claude*/projects` buckets and decide which to index. `--consolidated`/`--unindexed`/`--list` (read-only, nightly), `--ask`/`--default-index` (install-time; writes root-choices.conf + the managed `SESSION_ROOTS` config section). Artifacts only, no model calls |
 | `bin/rollup.sh` | `rollup.tsv` (one row per session, gated included, `status` and `sandbox` columns) + `categories.tsv` (per category and severity, plus an `all` row: sessions, findings, example hashes, `sessions_real`/`sessions_sandbox`/`weighted` for trig-* eval sandboxes at quarter weight) + `findings.tsv` (one row per finding) for L2 to count from, since its Glob stops at 200 entries. `<findings-dir> [<out-dir>]`; one line of counts on stdout, which `run.sh` turns into `rollup_*` keys in `run-stats.txt`. Artifacts only, no model calls |
 | `bin/procedures.sh` | Recomputes a 14-day `procedures.tsv` from 12-hex findings JSON files, preserving unknown counts for missing report-day facets; each write is atomic. `<findings-root> <date> [days]` |
+| `bin/skill-drafts.sh`, `bin/skill-drafts.py` | Resolve candidate evidence through the dated session worklists. Run confined Claude workers and write validated drafts under the state directory. `DATE`, `--list`, `--drop KEY`, or `--published KEY` |
+| `prompts/SKILL_DRAFT.md` | Worker instructions for drafting a skill from private transcript slims |
 | `prompts/SKILL_CANDIDATES.md` | Rules every triage entry point reads before it builds a picked skill candidate |
 | `bin/skill-share.sh` | Links a validated shared skill from `~/.agents/skills/<name>` into Claude Code's `~/.claude/skills`, or `--check` lists harness inventory gaps |
 | `bin/citation-check.sh` | resolve every 12-hex session citation in a finished report against the findings dir: emits `citations_total` / `citations_unresolved` / `citations_to_gated` / `citations_resolved_by_path` (+ `_list` keys) on stdout, which `run.sh` appends to `run-stats.txt` after L2. Catches L2 attaching real content to the wrong session hash — including a noise-gated stub it never received content for. Resolves findings hashes and session-UUID tails; matches backticked AND bare hashes; biased to false alarm over false all-clear. Never fatal; exit 2 only when the check could not run. Artifacts only, no model calls |

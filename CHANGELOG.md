@@ -5,6 +5,7 @@ All notable changes to cc-autodream. Format loosely follows Keep a Changelog.
 ## 2026-11-30
 
 ### Added
+- **Nightly skill drafts.** Autodream validates draft skills from repeated session procedures and keeps them in its state directory until Sam approves them. `/autodream skills` builds selected skills from existing evidence without starting a dream.
 - **Repeated procedures can become shared skill proposals.** L1 records reusable operations; a 14-day rollup gives L2 evidence for build-ready skill questions. Approved skills are linked from `~/.agents/skills` into Claude Code's skill directory, and `skill-share.sh --check` lists inventory gaps.
 
 ## 2026-11-28

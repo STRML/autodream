@@ -137,6 +137,27 @@ report_pin_lines(){
     }' "$1" 2>/dev/null
 }
 
+report_skill_lines(){
+  LC_ALL=C awk '
+    { line[NR] = $0 }
+    $0 == "AUTODREAM_REPORT_END" { last = NR }
+    END {
+      for (i = last + 1; last && i <= NR; i++) {
+        if (line[i] == "AUTODREAM_SKILLS_BEGIN") {
+          if (seen) invalid = 1
+          seen = open = 1
+        } else if (line[i] == "AUTODREAM_SKILLS_END") {
+          if (!open) invalid = 1
+          seen = 1
+          open = 0
+        } else if (open && line[i] !~ /^[[:space:]]*$/) rows[++n] = line[i]
+      }
+      if (seen && (invalid || open)) exit 3
+      for (j = 1; j <= n; j++) print rows[j]
+    }
+  ' "$1" 2>/dev/null
+}
+
 report_section_item_count(){
   LC_ALL=C awk -v h="## $2" 'index($0, h) == 1 { f = 1; next } /^## / { f = 0 } f' "$1" | LC_ALL=C grep -cE '^([-*]|[0-9]+\.) ' || true
 }

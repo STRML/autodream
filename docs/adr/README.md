@@ -59,6 +59,7 @@ Each record opens with its scope and a list of its decisions. Every decision is 
 | 0049 | [tmp, portable and pty test helpers](0049-tests-tmp-portable-and-pty-helpers.md) | `tests/lib-tmp.sh`, `tests/tmp-cleanup.sh`, `tests/portable.sh`, `tests/with-pty.py` and 1 more |
 | 0050 | [x-bookmarks suite: shim boundary, fixture traps and the browser watchdog](0050-tests-x-bookmarks-suite.md) | `tests/x-bookmarks.sh` |
 | 0051 | [Shared skill candidates from repeated procedures](0051-skill-candidates.md) | `prompts/SESSION_TRIAGE.md`, `bin/procedures.sh`, `prompts/PROMPT.md`, `bin/skill-share.sh` |
+| 0052 | [Nightly skill drafts and on-demand builds](0052-skill-drafts.md) | `bin/run.sh`, `bin/skill-drafts.sh`, `bin/skill-drafts.py`, `prompts/SKILL_DRAFT.md` |
 
 ## Adding a decision
 
