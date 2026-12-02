@@ -209,6 +209,7 @@ assert_eq "$rc" "2" "a worktree add that git refuses"
 case "$out" in *"failed for fix/queryid-new: "*[a-z]*) ok "it prints the error git gave" ;; *) no "no git error in: $out" ;; esac
 out=$(inflight "$r" fix/queryid-new queryid); rc=$?
 assert_eq "$rc" "2" "a re-run after a refused add still stops"
+assert_eq "$(branch_count "$r" fix/queryid-new)" "0" "a refused add leaves no branch behind"
 case "$out" in *"failed for fix/queryid-new: "*|*"already exists with no worktree"*) ok "and still says why" ;; *) no "no reason on re-run: $out" ;; esac
 r=$(new_env); git -C "$r/work" worktree add -q --no-track -b fix/queryid-held "$r/held-wt" origin/main >/dev/null 2>&1
 pr_json 7 "queryid" MERGED fix/queryid-held "$(tip "$r" fix/queryid-held)" > "$r/prs.json"

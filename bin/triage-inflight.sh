@@ -165,5 +165,6 @@ HELD_AT=$(git -C "$REPO" worktree list --porcelain | awk -v ref="branch refs/hea
 [ -z "$HELD_AT" ] || not_performed "branch $BRANCH is checked out in the worktree at $HELD_AT: pick another fix branch name, or remove that worktree if its work is done"
 ! git -C "$REPO" show-ref -q --verify "refs/heads/$BRANCH" || not_performed "branch $BRANCH already exists with no worktree, likely left by an earlier failed run: delete it if it holds no commits of its own, then run again"
 printf '%s\n%s\n' "$KEYWORDS" "$BASE" > "$(reservation_file "$BRANCH")" || not_performed "cannot record the reservation in $RESERVATIONS"
-ADD_ERR=$(git -C "$REPO" worktree add --no-track -b "$BRANCH" "$TARGET" "$DEFAULT" 2>&1 >/dev/null) || { rm -f "$(reservation_file "$BRANCH")"; not_performed "git worktree add failed for $BRANCH: $(printf '%s' "$ADD_ERR" | tr '\n' ' ')"; }
+ADD_OUT=$(git -C "$REPO" worktree add --detach "$TARGET" "$DEFAULT" 2>&1) || { rm -f "$(reservation_file "$BRANCH")"; not_performed "git worktree add failed for $BRANCH: $(printf '%s' "$ADD_OUT" | tr '\n' ' ')"; }
+BRANCH_OUT=$(git -C "$TARGET" checkout -q -b "$BRANCH" 2>&1) || { git -C "$REPO" worktree remove --force "$TARGET" >/dev/null 2>&1; rm -f "$(reservation_file "$BRANCH")"; not_performed "could not create $BRANCH in the new worktree: $(printf '%s' "$BRANCH_OUT" | tr '\n' ' ')"; }
 printf 'reserved\t%s\t%s\n' "$TARGET" "$BRANCH"
