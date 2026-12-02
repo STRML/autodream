@@ -199,6 +199,15 @@ assert_eq "$rc" "2" "a branch name that carries no keyword is refused"
 r=$(new_env); git -C "$r/work" remote remove origin >/dev/null 2>&1
 out=$(inflight "$r" fix/queryid-new queryid); rc=$?
 assert_eq "$rc" "2" "a repository with no origin cannot have its remote checked"
+r=$(new_env); git -C "$r/work" branch fix/queryid-new >/dev/null 2>&1
+out=$(inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "2" "a leftover branch with the fix name stops the reservation"
+case "$out" in *"already exists with no worktree"*) ok "it names the leftover branch" ;; *) no "no leftover-branch reason in: $out" ;; esac
+r=$(new_env); mkdir -p "$r/work/.claude/worktrees/fix/queryid-new"; printf 'x\n' > "$r/work/.claude/worktrees/fix/queryid-new/keep"
+out=$(inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "2" "a worktree add that git refuses"
+case "$out" in *"failed for fix/queryid-new: "*[a-z]*) ok "it prints the error git gave" ;; *) no "no git error in: $out" ;; esac
+assert_eq "$(branch_count "$r" fix/queryid-new)" "0" "and the refused add leaves no branch behind"
 
 echo "# two sessions on one repo cannot both reserve"
 r=$(new_env)

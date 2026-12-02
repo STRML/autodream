@@ -161,6 +161,7 @@ fi
 TARGET="$REPO/.claude/worktrees/$BRANCH"
 mkdir -p "$RESERVATIONS" || not_performed "cannot create $RESERVATIONS"
 BASE=$(git -C "$REPO" rev-parse "$DEFAULT") || not_performed "cannot resolve $DEFAULT"
+! git -C "$REPO" show-ref -q --verify "refs/heads/$BRANCH" || not_performed "branch $BRANCH already exists with no worktree, likely left by an earlier failed run: delete it if it holds no commits of its own, then run again"
 printf '%s\n%s\n' "$KEYWORDS" "$BASE" > "$(reservation_file "$BRANCH")" || not_performed "cannot record the reservation in $RESERVATIONS"
-git -C "$REPO" worktree add --no-track -b "$BRANCH" "$TARGET" "$DEFAULT" >/dev/null 2>&1 || { rm -f "$(reservation_file "$BRANCH")"; not_performed "git worktree add failed for $BRANCH"; }
+ADD_ERR=$(git -C "$REPO" worktree add --no-track -b "$BRANCH" "$TARGET" "$DEFAULT" 2>&1 >/dev/null) || { rm -f "$(reservation_file "$BRANCH")"; git -C "$REPO" branch -D "$BRANCH" >/dev/null 2>&1; not_performed "git worktree add failed for $BRANCH: $(printf '%s' "$ADD_ERR" | tr '\n' ' ')"; }
 printf 'reserved\t%s\t%s\n' "$TARGET" "$BRANCH"
