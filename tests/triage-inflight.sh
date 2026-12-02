@@ -210,6 +210,11 @@ case "$out" in *"failed for fix/queryid-new: "*[a-z]*) ok "it prints the error g
 out=$(inflight "$r" fix/queryid-new queryid); rc=$?
 assert_eq "$rc" "2" "a re-run after a refused add still stops"
 case "$out" in *"failed for fix/queryid-new: "*|*"already exists with no worktree"*) ok "and still says why" ;; *) no "no reason on re-run: $out" ;; esac
+r=$(new_env); git -C "$r/work" worktree add -q --no-track -b fix/queryid-held "$r/held-wt" origin/main >/dev/null 2>&1
+pr_json 7 "queryid" MERGED fix/queryid-held "$(tip "$r" fix/queryid-held)" > "$r/prs.json"
+out=$(inflight "$r" fix/queryid-held queryid); rc=$?
+assert_eq "$rc" "2" "a merged branch still checked out in a worktree stops the reservation"
+case "$out" in *"checked out in the worktree at"*) ok "and names that worktree" ;; *) no "no worktree named: $out" ;; esac
 
 echo "# two sessions on one repo cannot both reserve"
 r=$(new_env)
