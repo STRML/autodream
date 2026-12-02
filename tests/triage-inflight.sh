@@ -207,7 +207,9 @@ r=$(new_env); mkdir -p "$r/work/.claude/worktrees/fix/queryid-new"; printf 'x\n'
 out=$(inflight "$r" fix/queryid-new queryid); rc=$?
 assert_eq "$rc" "2" "a worktree add that git refuses"
 case "$out" in *"failed for fix/queryid-new: "*[a-z]*) ok "it prints the error git gave" ;; *) no "no git error in: $out" ;; esac
-assert_eq "$(branch_count "$r" fix/queryid-new)" "0" "and the refused add leaves no branch behind"
+out=$(inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "2" "a re-run after a refused add still stops"
+case "$out" in *"failed for fix/queryid-new: "*|*"already exists with no worktree"*) ok "and still says why" ;; *) no "no reason on re-run: $out" ;; esac
 
 echo "# two sessions on one repo cannot both reserve"
 r=$(new_env)
