@@ -21,6 +21,7 @@ for tool in git gh jq python3; do
   command -v "$tool" >/dev/null 2>&1 || not_performed "$tool is not installed"
 done
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || not_performed "$REPO is not a git repository"
+REPO=$(cd "$REPO" && pwd) || not_performed "cannot resolve $REPO"
 git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 || not_performed "$BRANCH is not a valid branch name"
 COMMON=$(cd "$REPO" && cd "$(git rev-parse --git-common-dir)" && pwd) || not_performed "cannot resolve the git directory of $REPO"
 git -C "$REPO" remote get-url origin >/dev/null 2>&1 || not_performed "$REPO has no origin remote, so work on the remote cannot be checked"
@@ -106,15 +107,18 @@ EOF
 
 WORKTREES=$(git -C "$REPO" worktree list --porcelain 2>/dev/null) || not_performed "git worktree list failed"
 wt_index=-1; wt_path=""; wt_branch=""; wt_head=""
+worktree_name(){ case "$1" in */.claude/worktrees/*) printf '%s' "${1##*/.claude/worktrees/}" ;; *) printf '%s' "${1##*/}" ;; esac; }
 flush_worktree(){
   [ -n "$wt_path" ] || return 0
-  if [ "$wt_index" -gt 0 ] && { names_item "$wt_path $wt_branch" || { [ -n "$wt_branch" ] && shares_keyword "$wt_branch"; }; }; then
+  wt_name=$(worktree_name "$wt_path")
+  wt_key=${wt_branch:-$wt_name}
+  if [ "$wt_index" -gt 0 ] && { names_item "$wt_name $wt_branch" || shares_keyword "$wt_key"; }; then
     if [ -z "$wt_branch" ] || ! finished "$wt_branch" "$wt_head" 0; then
       add_row "$(printf 'worktree\t%s\t%s\tregistered' "$wt_path" "${wt_branch:-detached}")
 " "$wt_branch"
     fi
-  elif [ "$wt_index" -gt 0 ] && [ -n "$wt_branch" ] && [ -f "$(reservation_file "$wt_branch")" ] && ! finished "$wt_branch" "$wt_head" 0; then
-    other_keywords=$(reservation_field "$wt_branch" 1) || not_performed "cannot read the reservation for $wt_branch"
+  elif [ "$wt_index" -gt 0 ] && [ -f "$(reservation_file "$wt_key")" ] && { [ -z "$wt_branch" ] || ! finished "$wt_branch" "$wt_head" 0; }; then
+    other_keywords=$(reservation_field "$wt_key" 1) || not_performed "cannot read the reservation for $wt_key"
     OTHERS="$OTHERS$(printf 'other\t%s\t%s\t%s' "$wt_path" "$wt_branch" "$other_keywords")
 "
   fi
@@ -161,6 +165,15 @@ fi
 TARGET="$REPO/.claude/worktrees/$BRANCH"
 mkdir -p "$RESERVATIONS" || not_performed "cannot create $RESERVATIONS"
 BASE=$(git -C "$REPO" rev-parse "$DEFAULT") || not_performed "cannot resolve $DEFAULT"
+HELD_AT=$(printf '%s\n' "$WORKTREES" | awk -v ref="branch refs/heads/$BRANCH" '/^worktree /{p=substr($0,10)} $0==ref{print p}')
+[ -z "$HELD_AT" ] || not_performed "branch $BRANCH is checked out at $HELD_AT: pick another fix branch name, or, if that is a linked worktree whose work is done, remove it"
+! git -C "$REPO" show-ref -q --verify "refs/heads/$BRANCH" || not_performed "branch $BRANCH already exists with no worktree, likely left by an earlier failed run: delete it if it holds no commits of its own, then run again"
 printf '%s\n%s\n' "$KEYWORDS" "$BASE" > "$(reservation_file "$BRANCH")" || not_performed "cannot record the reservation in $RESERVATIONS"
-git -C "$REPO" worktree add --no-track -b "$BRANCH" "$TARGET" "$DEFAULT" >/dev/null 2>&1 || { rm -f "$(reservation_file "$BRANCH")"; not_performed "git worktree add failed for $BRANCH"; }
+drop_reservation(){ rm -f "$(reservation_file "$BRANCH")" 2>/dev/null || printf '; the reservation file %s could not be removed' "$(reservation_file "$BRANCH")"; }
+NOHOOKS="core.hooksPath=/dev/null"
+ADD_OUT=$(git -c "$NOHOOKS" -C "$REPO" worktree add --detach "$TARGET" "$DEFAULT" 2>&1) || not_performed "git worktree add failed for $BRANCH: $(printf '%s' "$ADD_OUT" | tr '\n' ' ')$(drop_reservation)"
+BRANCH_OUT=$(git -c "$NOHOOKS" -C "$TARGET" checkout -q -b "$BRANCH" 2>&1) || {
+  REMOVE_OUT=$(git -c "$NOHOOKS" -C "$REPO" worktree remove "$TARGET" 2>&1) || not_performed "could not create $BRANCH in the new worktree ($(printf '%s' "$BRANCH_OUT" | tr '\n' ' ')), and removing the detached worktree at $TARGET failed ($(printf '%s' "$REMOVE_OUT" | tr '\n' ' ')): remove it with git worktree remove; its reservation is kept so the next run lists it"
+  not_performed "could not create $BRANCH in the new worktree: $(printf '%s' "$BRANCH_OUT" | tr '\n' ' ')$(drop_reservation)"
+}
 printf 'reserved\t%s\t%s\n' "$TARGET" "$BRANCH"

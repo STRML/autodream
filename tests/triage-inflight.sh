@@ -199,6 +199,67 @@ assert_eq "$rc" "2" "a branch name that carries no keyword is refused"
 r=$(new_env); git -C "$r/work" remote remove origin >/dev/null 2>&1
 out=$(inflight "$r" fix/queryid-new queryid); rc=$?
 assert_eq "$rc" "2" "a repository with no origin cannot have its remote checked"
+r=$(new_env); git -C "$r/work" branch fix/queryid-new >/dev/null 2>&1
+out=$(inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "2" "a leftover branch with the fix name stops the reservation"
+case "$out" in *"already exists with no worktree"*) ok "it names the leftover branch" ;; *) no "no leftover-branch reason in: $out" ;; esac
+r=$(new_env); mkdir -p "$r/work/.claude/worktrees/fix/queryid-new"; printf 'x\n' > "$r/work/.claude/worktrees/fix/queryid-new/keep"
+out=$(inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "2" "a worktree add that git refuses"
+case "$out" in *"failed for fix/queryid-new: "*[a-z]*) ok "it prints the error git gave" ;; *) no "no git error in: $out" ;; esac
+out=$(inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "2" "a re-run after a refused add still stops"
+assert_eq "$(branch_count "$r" fix/queryid-new)" "0" "a refused add leaves no branch behind"
+case "$out" in *"failed for fix/queryid-new: "*) ok "and still says why" ;; *) no "no reason on re-run: $out" ;; esac
+r=$(new_env)
+out=$(GIT_FAIL_ON='checkout -q -b' inflight "$r" fix/queryid-new queryid); rc=$?
+assert_eq "$rc" "2" "a branch step that fails after a detached add stops the reservation"
+case "$out" in *"could not create fix/queryid-new in the new worktree"*) ok "and says the branch step failed" ;; *) no "no branch-step reason: $out" ;; esac
+[ ! -e "$r/work/.claude/worktrees/fix/queryid-new" ] && ok "and removes the detached worktree" || no "the detached worktree was left at $r/work/.claude/worktrees/fix/queryid-new"
+assert_eq "$(branch_count "$r" fix/queryid-new)" "0" "and leaves no branch"
+[ ! -e "$r/work/.git/triage-reservations/fix_squeryid-new" ] && ok "and leaves no reservation" || no "a reservation was left behind"
+
+echo "# repo hooks do not run during a reservation"
+r=$(new_env); mkdir -p "$r/work/.git/hooks"
+printf '#!/bin/sh\ntouch "%s/hook-ran"\nexit 1\n' "$r" > "$r/work/.git/hooks/post-checkout"; chmod +x "$r/work/.git/hooks/post-checkout"
+out=$(inflight "$r" fix/queryid-hook queryid); rc=$?
+assert_eq "$rc" "0" "a failing post-checkout hook does not stop the reservation"
+[ ! -e "$r/hook-ran" ] && ok "and the hook never ran" || no "the post-checkout hook ran"
+
+echo "# a run killed after the detached add stays visible"
+r=$(new_env)
+git -C "$r/work" worktree add -q --detach "$r/work/.claude/worktrees/fix/walk" origin/main >/dev/null 2>&1
+mkdir -p "$r/work/.git/triage-reservations"; printf 'walk queryid\n%s\n' "$(git -C "$r/work" rev-parse origin/main)" > "$r/work/.git/triage-reservations/fix_swalk"
+out=$(inflight "$r" fix/queryid-two queryid); rc=$?
+assert_eq "$rc" "1" "a detached worktree whose reservation shares a keyword is in flight"
+out=$(inflight "$r" fix/other-thing other); rc=$?
+assert_eq "$rc" "3" "and one with unrelated words is listed beside it"
+
+echo "# a worktree outside .claude/worktrees matches on its own name only"
+r=$(new_env); mkdir -p "$r/dotfiles"
+git -C "$r/work" worktree add -q --detach "$r/dotfiles/held-wt" origin/main >/dev/null 2>&1
+out=$(inflight "$r" fix/dotfiles-x dotfiles); rc=$?
+assert_eq "$rc" "0" "a keyword in the parent directory of an outside worktree is not in flight"
+
+echo "# a bare repo with an outside work tree, like ~/.dotfiles"
+r=$(new_env)
+git clone -q --bare "$r/origin.git" "$r/dot.git" >/dev/null 2>&1
+git -C "$r/dot.git" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+git -C "$r/dot.git" fetch -q origin >/dev/null 2>&1
+out=$(REPO_ARG="$r/dot.git" inflight "$r" fix/queryid-dot queryid); rc=$?
+assert_eq "$rc" "0" "a bare repo can be reserved in"
+case "$out" in "reserved	$r/dot.git/.claude/worktrees/fix/queryid-dot	fix/queryid-dot"*) ok "inside its git directory" ;; *) no "unexpected reservation: $out" ;; esac
+[ -f "$r/dot.git/.claude/worktrees/fix/queryid-dot/a" ] && ok "and the worktree holds the tracked file" || no "the tracked file is missing from the bare repo's worktree"
+assert_eq "$(git -C "$r/dot.git/.claude/worktrees/fix/queryid-dot" symbolic-ref --short HEAD)" "fix/queryid-dot" "and is on the fix branch"
+out=$(REPO_ARG="$r/dot.git" inflight "$r" fix/queryid-other queryid); rc=$?
+assert_eq "$rc" "1" "a second item with the same keyword in the bare repo is in flight"
+out=$(REPO_ARG="$r/dot.git" inflight "$r" fix/dotfiles-thing dotfiles); rc=$?
+assert_eq "$rc" "3" "a keyword that only the repo path carries is not in flight, only listed beside the other reservation"
+r=$(new_env); git -C "$r/work" worktree add -q --no-track -b fix/queryid-held "$r/held-wt" origin/main >/dev/null 2>&1
+pr_json 7 "queryid" MERGED fix/queryid-held "$(tip "$r" fix/queryid-held)" > "$r/prs.json"
+out=$(inflight "$r" fix/queryid-held queryid); rc=$?
+assert_eq "$rc" "2" "a merged branch still checked out in a worktree stops the reservation"
+case "$out" in *"is checked out at"*) ok "and names that worktree" ;; *) no "no worktree named: $out" ;; esac
 
 echo "# two sessions on one repo cannot both reserve"
 r=$(new_env)

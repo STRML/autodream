@@ -197,7 +197,7 @@ test_prompt_checks_for_work_in_flight_before_executing(){
   run_review "$root" --force 2020-01-02
   system_prompt "$root" > "$root/sp"
   local phrase
-  for phrase in 'triage-inflight.sh' 'git branch -a' 'git worktree list' 'gh pr list' 'another triage session' 'do not dispatch a duplicate' 'the fix branch name must carry a keyword' 'check was not performed' 'Exit 3 prints other reservations' 'as its first argument' 'changes no repo skips this step' 'reserve the fix'; do
+  for phrase in 'triage-inflight.sh' 'git branch -a' 'git worktree list' 'gh pr list' 'another triage session' 'do not dispatch a duplicate' 'the fix branch name must carry a keyword' 'check was not performed' 'Exit 3 prints other reservations' 'as its first argument' 'changes no repo skips this step' 'reserve the fix' 'is no repository' 'ls-files --error-unmatch' 'the link itself'; do
     assert_grep "$root/sp" "$phrase" "the prompt names: $phrase"
   done
   assert_grep "$root/sp" 'AUTODREAM_DIR:-\$HOME/.claude/autodream}/triage-inflight.sh' "the script path reaches the session as text for its own shell to expand"
@@ -208,7 +208,7 @@ test_prompt_checks_for_work_in_flight_before_executing(){
     && ok "the in-flight check comes before the step that executes" || no "the in-flight check comes before the step that executes (check=$check_line exec=$exec_line)"
   local copy
   for copy in skills/autodream/SKILL.md mods/autodream-band/hooks/lib.ts; do
-    for phrase in 'triage-inflight.sh' 'git branch -a' 'git worktree list' 'gh pr list' 'another triage session' 'do not dispatch a duplicate' 'the fix branch name must carry a keyword' 'check was not performed' 'Exit 3 prints other reservations' 'as its first argument' 'changes no repo skips this step' 'reserve the fix'; do
+    for phrase in 'triage-inflight.sh' 'git branch -a' 'git worktree list' 'gh pr list' 'another triage session' 'do not dispatch a duplicate' 'the fix branch name must carry a keyword' 'check was not performed' 'Exit 3 prints other reservations' 'as its first argument' 'changes no repo skips this step' 'reserve the fix' 'is no repository' 'ls-files --error-unmatch' 'the link itself'; do
       grep -Fq "$phrase" "$REPO/$copy" && ok "$copy names: $phrase" || no "$copy does not name: $phrase"
     done
   done
