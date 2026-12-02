@@ -217,7 +217,29 @@ assert_eq "$rc" "2" "a branch step that fails after a detached add stops the res
 case "$out" in *"could not create fix/queryid-new in the new worktree"*) ok "and says the branch step failed" ;; *) no "no branch-step reason: $out" ;; esac
 [ ! -e "$r/work/.claude/worktrees/fix/queryid-new" ] && ok "and removes the detached worktree" || no "the detached worktree was left at $r/work/.claude/worktrees/fix/queryid-new"
 assert_eq "$(branch_count "$r" fix/queryid-new)" "0" "and leaves no branch"
-[ -z "$(ls "$(git -C "$r/work" rev-parse --git-common-dir)/triage-reservations" 2>/dev/null)" ] && ok "and leaves no reservation" || no "a reservation was left behind"
+[ ! -e "$r/work/.git/triage-reservations/fix_squeryid-new" ] && ok "and leaves no reservation" || no "a reservation was left behind"
+
+echo "# repo hooks do not run during a reservation"
+r=$(new_env); mkdir -p "$r/work/.git/hooks"
+printf '#!/bin/sh\ntouch "%s/hook-ran"\nexit 1\n' "$r" > "$r/work/.git/hooks/post-checkout"; chmod +x "$r/work/.git/hooks/post-checkout"
+out=$(inflight "$r" fix/queryid-hook queryid); rc=$?
+assert_eq "$rc" "0" "a failing post-checkout hook does not stop the reservation"
+[ ! -e "$r/hook-ran" ] && ok "and the hook never ran" || no "the post-checkout hook ran"
+
+echo "# a run killed after the detached add stays visible"
+r=$(new_env)
+git -C "$r/work" worktree add -q --detach "$r/work/.claude/worktrees/fix/walk" origin/main >/dev/null 2>&1
+mkdir -p "$r/work/.git/triage-reservations"; printf 'walk queryid\n%s\n' "$(git -C "$r/work" rev-parse origin/main)" > "$r/work/.git/triage-reservations/fix_swalk"
+out=$(inflight "$r" fix/queryid-two queryid); rc=$?
+assert_eq "$rc" "1" "a detached worktree whose reservation shares a keyword is in flight"
+out=$(inflight "$r" fix/other-thing other); rc=$?
+assert_eq "$rc" "3" "and one with unrelated words is listed beside it"
+
+echo "# a worktree outside .claude/worktrees matches on its own name only"
+r=$(new_env); mkdir -p "$r/dotfiles"
+git -C "$r/work" worktree add -q --detach "$r/dotfiles/held-wt" origin/main >/dev/null 2>&1
+out=$(inflight "$r" fix/dotfiles-x dotfiles); rc=$?
+assert_eq "$rc" "0" "a keyword in the parent directory of an outside worktree is not in flight"
 
 echo "# a bare repo with an outside work tree, like ~/.dotfiles"
 r=$(new_env)

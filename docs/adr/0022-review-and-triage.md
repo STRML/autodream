@@ -430,7 +430,7 @@ Morning triage reserves fixes in the bare dotfiles repo (`~/.dotfiles`, work tre
 
 ### Decision
 
-Add the worktree `--detach`, then `checkout -b` inside it. If the branch step fails, remove only the detached worktree just made; if that removal fails, say so and name the path. Nothing deletes a branch. A branch already held by a worktree, or left by an earlier run, is named and the run stops with exit 2. Keyword matching on a worktree reads only its path below `.claude/worktrees/` and its branch, so the repo's own path (`dotfiles`, `claude`) never reads as work in flight. Plan and failure matrix: `docs/plans/2026-12-02-triage-bare-repo-dotfiles-redesign.md`.
+Add the worktree `--detach`, then `checkout -b` inside it, with `core.hooksPath=/dev/null` so no repo hook runs during a reservation. If the branch step fails, remove only the detached worktree just made; if that removal fails, say so and name the path. Nothing deletes a branch. A branch already held by a worktree, or left by an earlier run, is named and the run stops with exit 2. Keyword matching on a worktree reads only its path below `.claude/worktrees/` and its branch, so the repo's own path (`dotfiles`, `claude`) never reads as work in flight. Plan and failure matrix: `docs/plans/2026-12-02-triage-bare-repo-dotfiles-redesign.md`.
 
 ### Consequences
 
