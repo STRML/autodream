@@ -8,7 +8,7 @@ All notable changes to cc-autodream. Format loosely follows Keep a Changelog.
 - **A failed triage reservation now says why, and a retry works.** `triage-inflight.sh` hid git's stderr, and a `git worktree add` that failed after creating its branch left the branch behind, so every retry failed on "branch already exists" with no reason given. It now prints git's error and names a leftover branch from an earlier run before it tries again. It deletes nothing: a branch another process created in the same moment is not its to remove.
 
 ### Changed
-- **Triage step 5 names the repo for `~/.claude`.** Morning triage kept asking about the exit 2 it got from passing `~/.claude`, which is no repository. Step 5 in `bin/review.sh`, the `autodream-band` mod and the `/autodream` skill now says how to find the repo: a symlink belongs to the checkout it points into, and a file the bare `~/.dotfiles` repo tracks (work tree `$HOME`) belongs to `~/.dotfiles`, passed with the sandbox off. A reservation there works, as checked against the real repo on 2026-12-02.
+- **Triage step 5 names the repo for `~/.claude`.** Morning triage kept asking about the exit 2 it got from passing `~/.claude`, which is no repository. Step 5 in `bin/review.sh`, the `autodream-band` mod and the `/autodream` skill now says how to find the repo: an edit through a symlink belongs to the target's checkout, a change to the link to the repo that tracks it, and a file the bare `~/.dotfiles` repo tracks (work tree `$HOME`) belongs to `~/.dotfiles`, passed with the sandbox off. A reservation there works, as checked against the real repo on 2026-12-02.
 
 ## 2026-11-30
 
