@@ -21,6 +21,7 @@ for tool in git gh jq python3; do
   command -v "$tool" >/dev/null 2>&1 || not_performed "$tool is not installed"
 done
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || not_performed "$REPO is not a git repository"
+REPO=$(cd "$REPO" && pwd) || not_performed "cannot resolve $REPO"
 git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 || not_performed "$BRANCH is not a valid branch name"
 COMMON=$(cd "$REPO" && cd "$(git rev-parse --git-common-dir)" && pwd) || not_performed "cannot resolve the git directory of $REPO"
 git -C "$REPO" remote get-url origin >/dev/null 2>&1 || not_performed "$REPO has no origin remote, so work on the remote cannot be checked"
@@ -108,7 +109,7 @@ WORKTREES=$(git -C "$REPO" worktree list --porcelain 2>/dev/null) || not_perform
 wt_index=-1; wt_path=""; wt_branch=""; wt_head=""
 flush_worktree(){
   [ -n "$wt_path" ] || return 0
-  if [ "$wt_index" -gt 0 ] && { names_item "$wt_path $wt_branch" || { [ -n "$wt_branch" ] && shares_keyword "$wt_branch"; }; }; then
+  if [ "$wt_index" -gt 0 ] && { names_item "${wt_path##*/.claude/worktrees/} $wt_branch" || { [ -n "$wt_branch" ] && shares_keyword "$wt_branch"; }; }; then
     if [ -z "$wt_branch" ] || ! finished "$wt_branch" "$wt_head" 0; then
       add_row "$(printf 'worktree\t%s\t%s\tregistered' "$wt_path" "${wt_branch:-detached}")
 " "$wt_branch"
@@ -161,10 +162,14 @@ fi
 TARGET="$REPO/.claude/worktrees/$BRANCH"
 mkdir -p "$RESERVATIONS" || not_performed "cannot create $RESERVATIONS"
 BASE=$(git -C "$REPO" rev-parse "$DEFAULT") || not_performed "cannot resolve $DEFAULT"
-HELD_AT=$(git -C "$REPO" worktree list --porcelain | awk -v ref="branch refs/heads/$BRANCH" '/^worktree /{p=substr($0,10)} $0==ref{print p}')
-[ -z "$HELD_AT" ] || not_performed "branch $BRANCH is checked out in the worktree at $HELD_AT: pick another fix branch name, or remove that worktree if its work is done"
+HELD_AT=$(printf '%s\n' "$WORKTREES" | awk -v ref="branch refs/heads/$BRANCH" '/^worktree /{p=substr($0,10)} $0==ref{print p}')
+[ -z "$HELD_AT" ] || not_performed "branch $BRANCH is checked out at $HELD_AT: pick another fix branch name, or, if that is a linked worktree whose work is done, remove it"
 ! git -C "$REPO" show-ref -q --verify "refs/heads/$BRANCH" || not_performed "branch $BRANCH already exists with no worktree, likely left by an earlier failed run: delete it if it holds no commits of its own, then run again"
 printf '%s\n%s\n' "$KEYWORDS" "$BASE" > "$(reservation_file "$BRANCH")" || not_performed "cannot record the reservation in $RESERVATIONS"
 ADD_OUT=$(git -C "$REPO" worktree add --detach "$TARGET" "$DEFAULT" 2>&1) || { rm -f "$(reservation_file "$BRANCH")"; not_performed "git worktree add failed for $BRANCH: $(printf '%s' "$ADD_OUT" | tr '\n' ' ')"; }
-BRANCH_OUT=$(git -C "$TARGET" checkout -q -b "$BRANCH" 2>&1) || { git -C "$REPO" worktree remove --force "$TARGET" >/dev/null 2>&1; rm -f "$(reservation_file "$BRANCH")"; not_performed "could not create $BRANCH in the new worktree: $(printf '%s' "$BRANCH_OUT" | tr '\n' ' ')"; }
+BRANCH_OUT=$(git -C "$TARGET" checkout -q -b "$BRANCH" 2>&1) || {
+  rm -f "$(reservation_file "$BRANCH")"
+  REMOVE_OUT=$(git -C "$REPO" worktree remove --force "$TARGET" 2>&1) || not_performed "could not create $BRANCH in the new worktree ($(printf '%s' "$BRANCH_OUT" | tr '\n' ' ')), and removing the detached worktree at $TARGET failed ($(printf '%s' "$REMOVE_OUT" | tr '\n' ' ')): remove it with git worktree remove --force before running again"
+  not_performed "could not create $BRANCH in the new worktree: $(printf '%s' "$BRANCH_OUT" | tr '\n' ' ')"
+}
 printf 'reserved\t%s\t%s\n' "$TARGET" "$BRANCH"

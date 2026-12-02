@@ -421,3 +421,17 @@ When `AUTODREAM_TRIAGE=1`, `L2_DELIVERED=1` and `report_complete`, the runner ca
 
 ### Consequences
 Keep it last. Do not make the missing or failing script abort the run.
+
+## triage-inflight.sh adds the worktree detached, then makes the branch, and deletes no branch
+
+### Context
+
+Morning triage reserves fixes in the bare dotfiles repo (`~/.dotfiles`, work tree `$HOME`) as well as in normal checkouts. `git worktree add -b` created the branch before it could fail, so a failed add left a branch that blocked every retry, and deleting it afterwards could remove a branch another git process made in the same moment (PR #287, rounds 1-2 and the debate panel).
+
+### Decision
+
+Add the worktree `--detach`, then `checkout -b` inside it. If the branch step fails, remove only the detached worktree just made; if that removal fails, say so and name the path. Nothing deletes a branch. A branch already held by a worktree, or left by an earlier run, is named and the run stops with exit 2. Keyword matching on a worktree reads only its path below `.claude/worktrees/` and its branch, so the repo's own path (`dotfiles`, `claude`) never reads as work in flight. Plan and failure matrix: `docs/plans/2026-12-02-triage-bare-repo-dotfiles-redesign.md`.
+
+### Consequences
+
+A failed reservation leaves no branch and no reservation, so a retry after fixing the cause works. `tests/triage-inflight.sh` covers a bare fixture, a refused add, a failed branch step and a held branch. `tests/review-prompt.sh` checks that all three copies of step 5 carry the repo-resolution sentences.
