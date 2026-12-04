@@ -12,3 +12,6 @@ inbox/
 .claude/settings.local.json
 __pycache__/
 node_modules/
+
+# paddock / devenv sandbox state
+.devenv/
