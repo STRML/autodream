@@ -33,7 +33,7 @@ Environment overrides (all optional):
   AUTODREAM_CHANGELOG  set 0 to skip the upstream-changelog check  default: 1
   AUTODREAM_CHANGELOG_SOURCES  override the watched harnesses. Semicolon-separated
                        records of name|remote|path-in-repo|cache-dir. Default watches
-                       Claude Code, Codex and OMP (OMP is a monorepo with no root
+                       Claude Code, Codex, OMP and Antigravity CLI (OMP is a monorepo with no root
                        CHANGELOG, hence the per-source path). CHANGELOG_REMOTE selects
                        one source alone and suppresses the others.
   AUTODREAM_CHANGELOG_MAX_LINES  per-source cap on inserted lines          default: 400

@@ -724,6 +724,8 @@ changelog_sources() {
     "Codex" "https://github.com/openai/codex.git" "CHANGELOG.md" "$AUTODREAM_DIR/cache/codex"
   printf '%s|%s|%s|%s\n' \
     "OMP" "https://github.com/STRML/oh-my-pi.git" "packages/coding-agent/CHANGELOG.md" "$AUTODREAM_DIR/cache/oh-my-pi"
+  printf '%s|%s|%s|%s\n' \
+    "Antigravity CLI" "https://github.com/google-antigravity/antigravity-cli.git" "CHANGELOG.md" "$AUTODREAM_DIR/cache/antigravity-cli"
 }
 
 cache_owns() {
@@ -823,7 +825,7 @@ changelog_one() { # $1=name $2=remote $3=path $4=repo $5=out
     return 1
   fi
   added=$( grep '^+' "$patchf" | grep -v '^+++' | sed 's/^+//' \
-           | awk '!NF { print; next } /^## \[/ { hdr = $0 } !seen[hdr SUBSEP $0]++' )
+           | awk '!NF { print; next } /^## / { hdr = $0 } !seen[hdr SUBSEP $0]++' )
   rm -f "$patchf"
   local cap="${AUTODREAM_CHANGELOG_MAX_LINES:-400}" total
   local cap_ok=no
