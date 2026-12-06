@@ -6,7 +6,7 @@ Status: accepted · Date: 2026-11-22 · Code: `tests/run-all.sh` (`test_changelo
 
 ### Context
 
-`CHANGELOG_REMOTE` selects one source and suppresses the three default remotes (docs/adr/0014-changelog-watch.md#background-upstream-changelog-window, "Upstream changelog window"). If the suppression broke, the suite would clone Claude Code, Codex and OMP from the network and still pass. A cache under `$AUTODREAM_DIR/cache` is owned: `changelog_git` ignores the user's git config for it. A repo outside the cache keeps that config. Each test below can pass with the ownership code deleted if its fixture is tidied.
+`CHANGELOG_REMOTE` selects one source and suppresses the default remotes (docs/adr/0014-changelog-watch.md#background-upstream-changelog-window, "Upstream changelog window"). If the suppression broke, the suite would clone Claude Code, Codex, OMP and Antigravity CLI from the network and still pass. A cache under `$AUTODREAM_DIR/cache` is owned: `changelog_git` ignores the user's git config for it. A repo outside the cache keeps that config. Each test below can pass with the ownership code deleted if its fixture is tidied.
 
 ### Decision
 

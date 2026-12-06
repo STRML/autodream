@@ -2,6 +2,11 @@
 
 All notable changes to cc-autodream. Format loosely follows Keep a Changelog.
 
+## 2026-12-06
+
+### Added
+- **The changelog watch reads Antigravity CLI too.** `changelog_sources` adds `google-antigravity/antigravity-cli` (root `CHANGELOG.md`, cache `$AUTODREAM_DIR/cache/antigravity-cli`), so agy releases land in the "Upstream harness changes" section beside Claude Code, Codex and OMP. The L2 prompt names four harnesses.
+
 ## 2026-12-02
 
 ### Fixed

@@ -724,6 +724,8 @@ changelog_sources() {
     "Codex" "https://github.com/openai/codex.git" "CHANGELOG.md" "$AUTODREAM_DIR/cache/codex"
   printf '%s|%s|%s|%s\n' \
     "OMP" "https://github.com/STRML/oh-my-pi.git" "packages/coding-agent/CHANGELOG.md" "$AUTODREAM_DIR/cache/oh-my-pi"
+  printf '%s|%s|%s|%s\n' \
+    "Antigravity CLI" "https://github.com/google-antigravity/antigravity-cli.git" "CHANGELOG.md" "$AUTODREAM_DIR/cache/antigravity-cli"
 }
 
 cache_owns() {
