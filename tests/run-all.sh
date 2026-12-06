@@ -2527,6 +2527,27 @@ test_changelog_dedupe_is_scoped_to_the_release(){
   rm -rf "$root"
 }
 
+test_changelog_dedupe_reads_bare_version_headings(){
+  echo "# changelog dedupe: a bare '## 2.1.0' heading starts a release, as Claude Code and Antigravity CLI write them"
+  command -v git >/dev/null 2>&1 || { echo "  skip - git not available"; return 0; }
+  local root; root=$(setup_env); mk_session "$root" sess1
+  local up="$root/upstream"; mkdir -p "$up"
+  ( cd "$up" && git init -q && git config user.email t@t.invalid && git config user.name t
+    printf '# Changelog\n\n## 2.0.0\n\n- Fixed a crash\n' > CHANGELOG.md
+    git add CHANGELOG.md
+    GIT_AUTHOR_DATE="2020-01-02T10:00:00" GIT_COMMITTER_DATE="2020-01-02T10:00:00" git commit -q -m 'chore: 2.0.0'
+    printf '# Changelog\n\n## 2.1.0\n\n- Fixed a crash\n\n## 2.0.0\n\n- Fixed a crash\n' > CHANGELOG.md
+    git add CHANGELOG.md
+    GIT_AUTHOR_DATE="2020-01-02T12:00:00" GIT_COMMITTER_DATE="2020-01-02T12:00:00" git commit -q -m 'chore: 2.1.0' )
+  export AUTODREAM_CHANGELOG=1 CHANGELOG_REMOTE="$up" CLAUDE_CODE_REPO="$root/cache/cc"
+  run_dream "$root"
+  unset AUTODREAM_CHANGELOG CHANGELOG_REMOTE CLAUDE_CODE_REPO
+  local cw; cw="$(fdir "$root")/changelog-window.md"
+  assert_eq "$(grep -c '^## 2.1.0$' "$cw")" "1" "the bare 2.1.0 heading is listed"
+  assert_eq "$(grep -c '^- Fixed a crash$' "$cw")" "2" "the same bullet under two bare-headed releases is kept under both"
+  rm -rf "$root"
+}
+
 test_changelog_survives_a_force_pushed_remote(){
   echo "# a cache follows a remote whose history was rewritten (the OMP fork is rebased on every sync)"
   command -v git >/dev/null 2>&1 || { echo "  skip - git not available"; return 0; }
@@ -4844,6 +4865,7 @@ _run test_changelog_multi_source
 _run test_changelog_refuses_foreign_cache_dir
 _run test_changelog_single_remote_suppresses_defaults
 _run test_changelog_dedupe_is_scoped_to_the_release
+_run test_changelog_dedupe_reads_bare_version_headings
 _run test_changelog_survives_a_force_pushed_remote
 _run test_changelog_failure_quotes_git_stderr
 _run test_changelog_log_failure_is_not_a_quiet_night
