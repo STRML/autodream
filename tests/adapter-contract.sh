@@ -188,14 +188,24 @@ run_contract(){ # $1=adapter name
   else no "[$name] l1-argv is NUL-delimited with an engine and arguments (got $argv_n NULs)"; fi
   if tr '\0' '\n' < "$tmp/argv" | grep -qxF "model/x"; then ok "[$name] l1-argv carries the model it was given"
   else no "[$name] l1-argv carries the model it was given"; fi
-  assert_eq "$(tr '\0' '\n' < "$tmp/argv" | head -1)" "$eb" "[$name] l1-argv starts with the engine-bin"
+  _check_argv_bin() {
+    local label="$1" f="$2" first second
+    first=$(tr '\0' '\n' < "$f" | sed -n '1p')
+    second=$(tr '\0' '\n' < "$f" | sed -n '2p')
+    if [ "$first" = "$eb" ] || { [ -x "$first" ] && case "$first" in "$REPO/adapters/$name/"*) true ;; *) false ;; esac && [ "$second" = "$eb" ]; }; then
+      ok "[$name] $label starts with the engine-bin"
+    else
+      no "[$name] $label starts with the engine-bin (got [$first] [$second] want [$eb])"
+    fi
+  }
+  _check_argv_bin "l1-argv" "$tmp/argv"
   "$A" l1-argv >/dev/null 2>&1; assert_eq "$?" "2" "[$name] l1-argv with no model is a usage error"
   "$A" l1-argv "" >/dev/null 2>&1; assert_eq "$?" "2" "[$name] l1-argv with an empty model is a usage error"
   "$A" warmup-argv "model/x" > "$tmp/wargv" 2>/dev/null; rc=$?
   assert_eq "$rc" "0" "[$name] warmup-argv exits 0 for a model"
   if tr '\0' '\n' < "$tmp/wargv" | grep -qxF "model/x"; then ok "[$name] warmup-argv carries the model it was given"
   else no "[$name] warmup-argv carries the model it was given"; fi
-  assert_eq "$(tr '\0' '\n' < "$tmp/wargv" | head -1)" "$eb" "[$name] warmup-argv starts with the engine-bin"
+  _check_argv_bin "warmup-argv" "$tmp/wargv"
   "$A" warmup-argv >/dev/null 2>&1; assert_eq "$?" "2" "[$name] warmup-argv with no model is a usage error"
   "$A" l1-env > "$tmp/env" 2>/dev/null; rc=$?
   assert_eq "$rc" "0" "[$name] l1-env exits 0"

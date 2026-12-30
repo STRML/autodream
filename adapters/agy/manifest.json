@@ -5,6 +5,6 @@
   ],
   "session_glob": "transcript.jsonl",
   "engine_bin": "agy",
-  "l1_model": "gemini-4-hydrogen-high",
+  "l1_model": "gemini-helium-high",
   "l2_model": "gemini-4-neon-high"
 }

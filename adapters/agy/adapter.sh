@@ -81,8 +81,7 @@ case "$cmd" in
 
   l1-argv)
     [ "$#" -ge 1 ] && [ -n "$1" ] || exit 2
-    printf '%s\0' "$(agy_bin)" \
-      --print \
+    printf '%s\0' "$ADIR/run-print.sh" "$(agy_bin)" \
       --model "$1" \
       --dangerously-skip-permissions \
       --disable-slash-commands \
@@ -91,8 +90,7 @@ case "$cmd" in
 
   threads-argv|warmup-argv)
     [ "$#" -ge 1 ] && [ -n "$1" ] || exit 2
-    printf '%s\0' "$(agy_bin)" \
-      --print \
+    printf '%s\0' "$ADIR/run-print.sh" "$(agy_bin)" \
       --model "$1" \
       --disable-slash-commands \
       --output-format text
@@ -100,14 +98,14 @@ case "$cmd" in
 
   l2-argv)
     if [ -n "${1:-}" ]; then
-      printf '%s\0' "$(agy_bin)" \
-        --print \
+      printf '%s\0' "$ADIR/run-print.sh" "$(agy_bin)" \
         --model "$1" \
+        --dangerously-skip-permissions \
         --disable-slash-commands \
         --output-format text
     else
-      printf '%s\0' "$(agy_bin)" \
-        --print \
+      printf '%s\0' "$ADIR/run-print.sh" "$(agy_bin)" \
+        --dangerously-skip-permissions \
         --disable-slash-commands \
         --output-format text
     fi

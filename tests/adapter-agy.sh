@@ -28,7 +28,7 @@ echo "# manifest & adapter discovery"
 jq -e . "$REPO/adapters/agy/manifest.json" >/dev/null 2>&1; assert_rc "$?" 0 "manifest.json is valid JSON"
 assert_eq "$(jq -r .name "$REPO/adapters/agy/manifest.json")" "agy" "manifest name is agy"
 assert_eq "$(jq -r 'has("writes_memory")' "$REPO/adapters/agy/manifest.json")" "false" "manifest has no writes_memory"
-assert_eq "$(jq -r .l1_model "$REPO/adapters/agy/manifest.json")" "gemini-4-hydrogen-high" "manifest l1_model"
+assert_eq "$(jq -r .l1_model "$REPO/adapters/agy/manifest.json")" "gemini-helium-high" "manifest l1_model"
 assert_eq "$(jq -r .l2_model "$REPO/adapters/agy/manifest.json")" "gemini-4-neon-high" "manifest l2_model"
 assert_file "$REPO/adapters/agy/facts.md" "facts.md exists"
 if (
@@ -215,22 +215,27 @@ else
   no "engine-bin falls back to installed system path or bare agy (got [$eb_fallback])"
 fi
 
-L1=$(AGY_BIN=/opt/test/agy "$A" l1-argv gemini-4-hydrogen-high | tr '\0' '\n')
-assert_eq "$(printf '%s\n' "$L1" | tr '\n' ' ')" "/opt/test/agy --print --model gemini-4-hydrogen-high --dangerously-skip-permissions --disable-slash-commands --output-format text " "l1-argv exact flags"
+RP="$REPO/adapters/agy/run-print.sh"
+L1=$(AGY_BIN=/opt/test/agy "$A" l1-argv gemini-helium-high | tr '\0' '\n')
+assert_eq "$(printf '%s\n' "$L1" | tr '\n' ' ')" "$RP /opt/test/agy --model gemini-helium-high --dangerously-skip-permissions --disable-slash-commands --output-format text " "l1-argv exact flags"
 "$A" l1-argv >/dev/null 2>&1; assert_rc "$?" 2 "l1-argv requires model"
 "$A" l1-argv "" >/dev/null 2>&1; assert_rc "$?" 2 "l1-argv rejects empty model"
 
-W1=$(AGY_BIN=/opt/test/agy "$A" warmup-argv gemini-4-hydrogen-high | tr '\0' '\n')
-assert_eq "$(printf '%s\n' "$W1" | tr '\n' ' ')" "/opt/test/agy --print --model gemini-4-hydrogen-high --disable-slash-commands --output-format text " "warmup-argv exact flags"
-T1=$(AGY_BIN=/opt/test/agy "$A" threads-argv gemini-4-hydrogen-high | tr '\0' '\n')
+W1=$(AGY_BIN=/opt/test/agy "$A" warmup-argv gemini-helium-high | tr '\0' '\n')
+assert_eq "$(printf '%s\n' "$W1" | tr '\n' ' ')" "$RP /opt/test/agy --model gemini-helium-high --disable-slash-commands --output-format text " "warmup-argv exact flags"
+T1=$(AGY_BIN=/opt/test/agy "$A" threads-argv gemini-helium-high | tr '\0' '\n')
 assert_eq "$T1" "$W1" "threads-argv matches warmup-argv"
 "$A" threads-argv >/dev/null 2>&1; assert_rc "$?" 2 "threads-argv requires model"
 "$A" warmup-argv >/dev/null 2>&1; assert_rc "$?" 2 "warmup-argv requires model"
 
 L2M=$(AGY_BIN=/opt/test/agy "$A" l2-argv gemini-4-neon-high | tr '\0' '\n')
-assert_eq "$(printf '%s\n' "$L2M" | tr '\n' ' ')" "/opt/test/agy --print --model gemini-4-neon-high --disable-slash-commands --output-format text " "l2-argv with model"
+assert_eq "$(printf '%s\n' "$L2M" | tr '\n' ' ')" "$RP /opt/test/agy --model gemini-4-neon-high --dangerously-skip-permissions --disable-slash-commands --output-format text " "l2-argv with model"
 L2N=$(AGY_BIN=/opt/test/agy "$A" l2-argv | tr '\0' '\n')
-assert_eq "$(printf '%s\n' "$L2N" | tr '\n' ' ')" "/opt/test/agy --print --disable-slash-commands --output-format text " "l2-argv without model"
+assert_eq "$(printf '%s\n' "$L2N" | tr '\n' ' ')" "$RP /opt/test/agy --dangerously-skip-permissions --disable-slash-commands --output-format text " "l2-argv without model"
+
+# Verify run-print.sh bridges stdin into --print=<prompt>
+echo "hello from stdin" | "$RP" /bin/echo --model m1 > "$tmp/rp.out"
+assert_eq "$(cat "$tmp/rp.out")" "--model m1 --print=hello from stdin" "run-print.sh bridges stdin to --print="
 
 "$A" l1-env >/dev/null 2>&1; assert_rc "$?" 0 "l1-env exits 0"
 assert_eq "$(HOME="$tmp/h" "$A" l1-writes)" "$tmp/h/.gemini/antigravity-cli" "l1-writes default"
