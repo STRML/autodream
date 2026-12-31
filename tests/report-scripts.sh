@@ -13,7 +13,6 @@ pass=0; fail=0
 . "$HERE/lib-assert.sh"
 skipped=0
 skip(){ printf '  skip - %s\n' "$1"; skipped=$((skipped + 1)); }
-CHILDKILL_SKIP="child-kill: pgrep cannot read the process table here (the sandbox); CI and launchd can"
 
 new_case(){ # $1=name -> sets C, F, CONF, SCRIPTS
   C="$SUITE_TMP/$1"
@@ -29,10 +28,22 @@ collect(){ # runs the collector the way run.sh does; sets RC
   RC=$?
 }
 row(){ awk -F'\t' -v n="$1" '$1 == n { print $2 }' "$F/report-index.txt"; }
-PROCS_SKIP="process table: ps cannot list processes here (the sandbox); CI and launchd can"
-procs_probe_usable(){ ps axeww -o pid= > /dev/null 2>&1; }
-if ! procs_probe_usable && [ "${CI:-}" != true ]; then
-  skip "$PROCS_SKIP: every entry would be failed, so the whole suite is skipped"
+await_pid(){ # $1=pid file; prints the pid once the child has written it
+  local i=0
+  while [ ! -s "$1" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  cat "$1" 2>/dev/null
+}
+assert_dead(){ # $1=pid file, $2=label
+  local pid; pid=$(await_pid "$1")
+  if [ -z "$pid" ]; then no "$2: the child never started"
+  elif kill -0 "$pid" 2>/dev/null; then no "$2: pid $pid is still running"; kill -KILL "$pid" 2>/dev/null
+  else ok "$2"; fi
+}
+new_case probe
+printf 'probe /bin/echo hi\n' > "$CONF"
+collect
+if grep -q 'could not check' "$F/report-probe.md" && [ "${CI:-}" != true ]; then
+  skip "neither the kernel tracker nor ps works here, so every entry would be failed: the whole suite is skipped"
   echo "passed: 0   failed: 0   skipped: $skipped"
   exit 0
 fi
@@ -110,6 +121,7 @@ assert_eq "$RC" "0" "a timed-out entry never fails the collector"
 assert_grep "$F/report-slow.md" 'timed out after 1s' "file says it timed out and for how long"
 assert_grep "$F/report-slow.md" 'started' "timeout keeps what was printed before the kill"
 assert_eq "$(row slow)" "timeout" "index row says timeout"
+assert_grep "$F/report-slow.md" 'was stopped (exit 143)' "a command ended by a signal reports 128 plus the signal"
 
 echo "# a command that ignores TERM is KILLed after the grace period"
 new_case deaf
@@ -162,12 +174,8 @@ echo \$! > "$C/kid.pid"
 wait
 SH
 printf 'kids %s\n' "$SCRIPTS/kids.sh" > "$CONF"
-if pgrep -P $$ > /dev/null 2>&1 || [ $? -le 1 ]; then
-  TMO=1 KG=1 collect
-  kid=$(cat "$C/kid.pid" 2>/dev/null); gone=no
-  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$kid" 2>/dev/null || { gone=yes; break; }; sleep 0.3; done
-  [ "$gone" = yes ] && ok "the command's child is gone after the timeout" || { no "the command's child (pid $kid) outlived the timeout"; kill "$kid" 2>/dev/null; }
-else skip "$CHILDKILL_SKIP (a timed-out command's own children)"; fi
+TMO=1 KG=1 collect
+assert_dead "$C/kid.pid" "the command's child is gone after the timeout"
 
 echo "# a byte cap with a leading zero is a number, not a bad octal"
 new_case octal
@@ -330,13 +338,8 @@ mk_script "$SCRIPTS/wrapper.sh" <<SH
 wait
 SH
 printf 'wrapper %s\n' "$SCRIPTS/wrapper.sh" > "$CONF"
-pgrep -P $$ > /dev/null 2>&1; if [ $? -le 1 ]; then
-  AUTODREAM_REPORT_TIMEOUT_BIN="" TMO=1 KG=1 collect
-  gpid=$(cat "$C/gchild.pid" 2>/dev/null)
-  if [ -z "$gpid" ]; then no "the grandchild started"
-  elif kill -0 "$gpid" 2>/dev/null; then no "a TERM-ignoring grandchild outlived the timeout and the wrapper"; kill -KILL "$gpid" 2>/dev/null
-  else ok "the grandchild was KILLed after the grace period"; fi
-else skip "$CHILDKILL_SKIP (a TERM-ignoring grandchild after its wrapper dies)"; fi
+TMO=1 KG=1 collect
+assert_dead "$C/gchild.pid" "the grandchild was KILLed after the grace period"
 
 echo "# verifier-b's wrapper: it exits 0 on TERM while a TERM-ignoring child keeps running; the row is timeout and the child dies"
 new_case gchild0
@@ -349,14 +352,7 @@ SH
 printf 'wrap0 %s\n' "$SCRIPTS/wrap0.sh" > "$CONF"
 TMO=2 KG=1 collect
 assert_eq "$(row wrap0)" "timeout" "a wrapper that exits 0 on TERM is a timeout, not ok"
-if pgrep -P $$ > /dev/null 2>&1 || [ $? -le 1 ]; then
-  g0=$(cat "$C/gchild0.pid" 2>/dev/null)
-  if [ -z "$g0" ]; then no "the TERM-ignoring child started"
-  elif kill -0 "$g0" 2>/dev/null; then no "the TERM-ignoring child outlived the wrapper's exit 0 and the grace period"; kill -KILL "$g0" 2>/dev/null
-  else ok "the TERM-ignoring child was KILLed although its wrapper exited 0"; fi
-else skip "$CHILDKILL_SKIP (a TERM-ignoring child after a wrapper that exits 0)"; fi
-
-skip_unless_ci(){ if [ "${CI:-}" = true ]; then no "$1"; else skip "$1"; fi; }
+assert_dead "$C/gchild0.pid" "the TERM-ignoring child was KILLed although its wrapper exited 0"
 
 echo "# a command that exits while its background child runs on: the child is stopped and the row is failed"
 new_case orphan
@@ -367,18 +363,13 @@ sleep 0.5
 exit 0
 SH
 printf 'orphan %s\n' "$SCRIPTS/orphan.sh" > "$CONF"
-if procs_probe_usable; then
-  KG=1 collect
-  leaked=$(cat "$C/orphan.pid" 2>/dev/null)
-  if [ -z "$leaked" ]; then no "the orphan's child started"
-  elif kill -0 "$leaked" 2>/dev/null; then no "a background child outlived the command that started it (pid $leaked)"; kill -KILL "$leaked" 2>/dev/null
-  else ok "the background child was stopped after its command exited"; fi
-  assert_eq "$(row orphan)" "failed" "a command that leaves a process behind is failed, not ok"
-  assert_grep "$F/report-orphan.md" 'left a background process running' "the report says what was left behind"
-  assert_eq "$RC" "0" "the collector itself still exits 0"
-else skip_unless_ci "$PROCS_SKIP (a background child after its command exits)"; fi
+KG=1 collect
+assert_dead "$C/orphan.pid" "the background child was stopped after its command exited"
+assert_eq "$(row orphan)" "failed" "a command that leaves a process behind is failed, not ok"
+assert_grep "$F/report-orphan.md" 'left a background process running' "the report says what was left behind"
+assert_eq "$RC" "0" "the collector itself still exits 0"
 
-echo "# a child that moves itself into its own process group is still found, through the marker in its environment"
+echo "# a child that moves itself into its own process group is still found, and its row is failed"
 new_case pgrp
 mk_script "$SCRIPTS/pgrp.sh" <<SH
 #!/bin/bash
@@ -389,14 +380,9 @@ set +m
 exit 0
 SH
 printf 'pgrp %s\n' "$SCRIPTS/pgrp.sh" > "$CONF"
-if procs_probe_usable; then
-  KG=1 collect
-  moved=$(cat "$C/pgrp.pid" 2>/dev/null)
-  if [ -z "$moved" ]; then no "the regrouped child started"
-  elif kill -0 "$moved" 2>/dev/null; then no "a child in its own process group outlived the command (pid $moved)"; kill -KILL "$moved" 2>/dev/null
-  else ok "a child in its own process group was stopped"; fi
-  assert_eq "$(row pgrp)" "failed" "and the row is failed"
-else skip_unless_ci "$PROCS_SKIP (a child in its own process group)"; fi
+KG=1 collect
+assert_dead "$C/pgrp.pid" "a child in its own process group was stopped"
+assert_eq "$(row pgrp)" "failed" "and the row is failed"
 
 echo "# a command that exits 0 and leaves nothing behind stays ok"
 new_case tidy
@@ -407,10 +393,188 @@ wait
 echo done
 SH
 printf 'tidy %s\n' "$SCRIPTS/tidy.sh" > "$CONF"
-if procs_probe_usable; then
-  collect
-  assert_eq "$(row tidy)" "ok" "a command that reaps its own children is ok"
-else skip_unless_ci "$PROCS_SKIP (a clean command next to the leftover check)"; fi
+collect
+assert_eq "$(row tidy)" "ok" "a command that reaps its own children is ok"
+
+echo "# a child that clears its environment is found through the kernel, and stopped"
+new_case envi
+LEAF='echo $$ > "$0"; exec /bin/sleep 300'
+mk_script "$SCRIPTS/plain.sh" <<SH
+#!/bin/bash
+env -i /bin/sh -c '$LEAF' "$C/plain.pid" >/dev/null 2>&1 &
+exit 0
+SH
+cat > "$C/leaf.sh" <<SH
+echo \$\$ > "$C/\$1.pid"
+exec /bin/sleep 300
+SH
+mk_script "$SCRIPTS/grandchild.sh" <<SH
+#!/bin/bash
+sh -c 'env -i sh "$C/leaf.sh" grandchild </dev/null >/dev/null 2>&1 &'
+SH
+mk_script "$SCRIPTS/daemon.sh" <<SH
+#!/bin/bash
+perl -MPOSIX -e 'exit if fork; POSIX::setsid(); exit if fork; POSIX::close(\$_) for 0..255; %ENV = (); \$SIG{TERM} = "IGNORE"; exec "/bin/sh", "$C/leaf.sh", "daemon"'
+exit 3
+SH
+printf 'plain %s\ngrandchild %s\ndaemon %s\n' "$SCRIPTS/plain.sh" "$SCRIPTS/grandchild.sh" "$SCRIPTS/daemon.sh" > "$CONF"
+KG=1 collect
+assert_eq "$RC" "0" "the collector still exits 0"
+for e in plain grandchild daemon; do
+  code=0; [ "$e" != daemon ] || code=3
+  assert_dead "$C/$e.pid" "$e: the child is dead"
+  assert_eq "$(row "$e")" "failed" "$e: the row is failed"
+  assert_grep "$F/report-$e.md" "^FAILED: left a background process running after exit $code; it was stopped\$" "$e: the report says it was stopped"
+done
+
+echo "# a timeout stops a detached child with a cleared environment too"
+new_case envi_timeout
+cat > "$C/leaf.sh" <<SH
+echo \$\$ > "$C/slow.pid"
+exec /bin/sleep 300
+SH
+mk_script "$SCRIPTS/slow.sh" <<SH
+#!/bin/bash
+sh -c 'env -i sh "$C/leaf.sh" </dev/null >/dev/null 2>&1 &'
+exec sleep 300
+SH
+printf 'slow %s\n' "$SCRIPTS/slow.sh" > "$CONF"
+TMO=2 KG=1 collect
+assert_dead "$C/slow.pid" "the detached child is dead after the timeout"
+assert_eq "$(row slow)" "timeout" "and the row says timeout, not failed"
+
+echo "# a timeout that fires while a leftover child is being stopped does not rename the failure"
+new_case late_timeout
+mk_script "$SCRIPTS/late.sh" <<SH
+#!/bin/bash
+( trap '' TERM; exec sh -c 'echo \$\$ > "\$1"; exec /bin/sleep 300' _ "$C/late.pid" ) &
+exit 0
+SH
+printf 'late %s\n' "$SCRIPTS/late.sh" > "$CONF"
+TMO=2 KG=3 collect
+assert_dead "$C/late.pid" "the TERM-ignoring child is dead"
+assert_eq "$(row late)" "failed" "the command ended in time, so the row is failed"
+
+echo "# a supervisor on Apple's python3 still stops the processes it can reach through their parents"
+new_case apple_python
+OTHER_PY=$(command -v python3)
+mkdir -p "$C/apple"
+[ ! -x /usr/bin/python3 ] || ln -s /usr/bin/python3 "$C/apple/python3"
+cat > "$C/leaf.py" <<'PY'
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[1], "w") as f:
+    f.write(str(os.getpid()))
+time.sleep(300)
+PY
+mk_script "$SCRIPTS/exec.sh" <<SH
+#!/bin/bash
+exec env -i "$OTHER_PY" -I -S "$C/leaf.py" "$C/exec.pid"
+SH
+mk_script "$SCRIPTS/wait.sh" <<SH
+#!/bin/bash
+env -i "$OTHER_PY" -I -S "$C/leaf.py" "$C/wait.pid" &
+wait
+SH
+printf 'exec %s\nwait %s\n' "$SCRIPTS/exec.sh" "$SCRIPTS/wait.sh" > "$CONF"
+PATH="$C/apple:$PATH" TMO=2 KG=1 collect
+for e in exec wait; do
+  assert_dead "$C/$e.pid" "$e: a TERM-ignoring process under env -i is dead after the timeout"
+  assert_eq "$(row "$e")" "timeout" "$e: the row says timeout"
+done
+
+echo "# a python3 that hangs cannot hold the collector, and is not started when nothing will run"
+new_case stalled_python
+mkdir -p "$C/hung"
+printf '#!/bin/bash\necho $$ >> "%s/hung.pid"\nexec /bin/sleep 300\n' "$C" > "$C/hung/python3"; chmod +x "$C/hung/python3"
+printf '# nothing\n' > "$CONF"
+PATH="$C/hung:$PATH" KG=1 collect
+assert_eq "$RC" "0" "a comments-only conf exits 0"
+assert_no_file "$C/hung.pid" "and never starts python3"
+printf 'x /bin/echo hi\n' > "$CONF"
+t0=$SECONDS
+PATH="$C/hung:$PATH" KG=1 collect
+[ $((SECONDS - t0)) -lt 30 ] && ok "the collector returned in $((SECONDS - t0))s" || no "a hung python3 held the collector for $((SECONDS - t0))s"
+assert_dead "$C/hung.pid" "the hung python3 was stopped"
+assert_grep "$F/report-x.md" '^hi$' "the command still ran"
+assert_grep "$C/collect.err" 'no kernel process tracking' "and the collector says the tracker is off"
+printf '#!/bin/bash\ntrap "exit 0" TERM\nwhile :; do /bin/sleep 0.2; done\n' > "$C/hung/python3"
+PATH="$C/hung:$PATH" TMO=2 KG=1 collect
+assert_grep "$F/report-x.md" '^hi$' "a hung python3 that exits 0 on TERM: the command still ran"
+assert_grep "$C/collect.err" 'no kernel process tracking' "and that python3 is not taken for a working one"
+
+echo "# a relative TMPDIR works although commands run from HOME"
+new_case reltmp
+mkdir -p "$C/launch/temp"
+printf 'x /bin/echo hi\n' > "$CONF"
+( cd "$C/launch" && HOME="$C/home" AUTODREAM_DIR="$C/ad" TMPDIR=temp bash "$BIN" collect "$F" ) > "$C/collect.out" 2> "$C/collect.err"
+assert_eq "$(row x)" "ok" "the row is ok"
+assert_eq "$(ls "$C/launch/temp")" "" "and the work directory is removed"
+
+echo "# a child that ends on its own right after its command is not a leftover"
+new_case brief
+mk_script "$SCRIPTS/brief.sh" <<'SH'
+#!/bin/bash
+/bin/sleep 0.05 &
+SH
+printf 'brief %s\n' "$SCRIPTS/brief.sh" > "$CONF"
+collect
+assert_eq "$(row brief)" "ok" "the row is ok"
+
+echo "# a command that kills its own supervisor cannot read as clean"
+new_case regicide
+mk_script "$SCRIPTS/r.sh" <<'SH'
+#!/bin/bash
+kill -KILL "$PPID"
+SH
+printf 'r %s\n' "$SCRIPTS/r.sh" > "$CONF"
+KG=1 collect
+assert_eq "$(row r)" "failed" "the row is failed"
+assert_grep "$F/report-r.md" 'could not check whether the command left a process running' "and the report says the check could not be made"
+
+echo "# either process check is enough on its own, and with neither every entry fails"
+new_case checks
+mkdir -p "$C/nops" "$C/nopy"
+printf '#!/bin/bash\nexit 1\n' > "$C/nops/ps"; chmod +x "$C/nops/ps"
+printf '#!/bin/bash\nexit 1\n' > "$C/nopy/python3"; chmod +x "$C/nopy/python3"
+mk_script "$SCRIPTS/clean.sh" <<'SH'
+#!/bin/bash
+echo clean
+SH
+mk_script "$SCRIPTS/slow.sh" <<'SH'
+#!/bin/bash
+exec sleep 300
+SH
+cp "$SUITE_TMP/apple_python/leaf.py" "$C/leaf.py"
+mk_script "$SCRIPTS/leaky.sh" <<SH
+#!/bin/bash
+"$OTHER_PY" -I -S "$C/leaf.py" "$C/leaky.pid" >/dev/null 2>&1 &
+sleep 0.5
+SH
+printf 'clean %s\n' "$SCRIPTS/clean.sh" > "$CONF"
+PATH="$C/nops:$PATH" collect
+assert_eq "$(row clean)" "ok" "ps fails, the kernel tracker works: a clean command is ok"
+PATH="$C/nops:$C/nopy:$PATH" collect
+assert_eq "$(row clean)" "failed" "both fail: a clean command is failed"
+assert_grep "$F/report-clean.md" 'could not check whether the command left a process running' "and the report says the check could not be made"
+if ps axeww -o pid= > /dev/null 2>&1; then
+  printf 'clean %s\nslow %s\nleaky %s\n' "$SCRIPTS/clean.sh" "$SCRIPTS/slow.sh" "$SCRIPTS/leaky.sh" > "$CONF"
+  env AUTODREAM_PS_PROBE=1 "$OTHER_PY" -I -S "$C/leaf.py" "$C/probe.pid" & probe_pid=$!
+  await_pid "$C/probe.pid" > /dev/null
+  env_visible=no; ps eww -o command= -p "$probe_pid" | grep -q 'AUTODREAM_PS_PROBE=1' && env_visible=yes
+  kill -KILL "$probe_pid"; wait "$probe_pid" 2>/dev/null
+  PATH="$C/nopy:$PATH" TMO=2 KG=1 collect
+  assert_grep "$C/collect.err" 'no kernel process tracking' "no python3: the collector says the tracker is off"
+  assert_eq "$(row clean)" "ok" "no python3: a clean command is ok"
+  assert_eq "$(row slow)" "timeout" "no python3: a hung command still times out"
+  if [ "$env_visible" = yes ]; then
+    assert_eq "$(row leaky)" "failed" "no python3: a leftover child that keeps its environment is still found"
+    assert_dead "$C/leaky.pid" "no python3: and stopped"
+  else
+    kill -KILL "$(await_pid "$C/leaky.pid")"
+    skip "ps does not show the environment of $OTHER_PY here (macOS hides it for Apple binaries), so the marker cannot find it"
+  fi
+else skip "ps cannot list processes here (the sandbox), so the fallback without python3 is not exercised"; fi
 
 echo "# an unwritable findings dir is a loud failure, not a silent one"
 new_case nofind
