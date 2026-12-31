@@ -9,9 +9,22 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 PR_LIST_LIMIT=1000
 HEAD_PR_LIMIT=30
 
-PROCEED=0
-[ "${1:-}" != --proceed ] || { PROCEED=1; shift; }
-[ $# -ge 3 ] || { echo "usage: triage-inflight.sh [--proceed] REPO BRANCH KEYWORD..." >&2; exit 2; }
+NL=$(printf '\n.'); NL=${NL%.}
+usage(){ echo "usage: triage-inflight.sh [--proceed BRANCH]... REPO BRANCH KEYWORD..." >&2; exit 2; }
+PROCEED_BRANCHES=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --proceed)
+      [ $# -ge 2 ] || usage
+      case "$2" in ""|-*|*"$NL"*) usage ;; esac
+      PROCEED_BRANCHES="$PROCEED_BRANCHES$2$NL"
+      shift 2
+      ;;
+    --proceed=*) usage ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 3 ] || usage
 REPO=$1; BRANCH=$2; shift 2
 KEYWORDS=$(printf '%s' "$*" | tr '[:upper:]' '[:lower:]')
 
@@ -20,6 +33,14 @@ not_performed(){ printf 'check-not-performed\t%s\n' "$1"; exit 2; }
 for tool in git gh jq python3; do
   command -v "$tool" >/dev/null 2>&1 || not_performed "$tool is not installed"
 done
+if [ -n "$PROCEED_BRANCHES" ]; then
+  while IFS= read -r pb; do
+    [ -n "$pb" ] || continue
+    git check-ref-format --branch "$pb" >/dev/null 2>&1 || not_performed "$pb is not a valid --proceed branch name"
+  done <<EOF
+$PROCEED_BRANCHES
+EOF
+fi
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || not_performed "$REPO is not a git repository"
 REPO=$(cd "$REPO" && pwd) || not_performed "cannot resolve $REPO"
 git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 || not_performed "$BRANCH is not a valid branch name"
@@ -92,8 +113,19 @@ finished(){ # $1=branch $2=tip $3=1 when an ancestor of the default branch count
 
 ROWS=""
 OTHERS=""
+PROCEED_HINT=""
 SEEN="|"
 add_row(){ ROWS="$ROWS$1"; SEEN="$SEEN$2|"; }
+is_proceeded(){
+  local target="$1" b
+  [ -n "$target" ] && [ -n "$PROCEED_BRANCHES" ] || return 1
+  while IFS= read -r b; do
+    [ "$b" = "$target" ] && return 0
+  done <<EOF
+$PROCEED_BRANCHES
+EOF
+  return 1
+}
 
 OPEN_ROWS=$(printf '%s' "$OPEN_PRS" | jq -r '.[] | [.url, .headRefName, .title] | @tsv') || not_performed "jq could not read the open PRs"
 while IFS="$(printf '\t')" read -r url head title; do
@@ -119,8 +151,11 @@ flush_worktree(){
     fi
   elif [ "$wt_index" -gt 0 ] && [ -f "$(reservation_file "$wt_key")" ] && { [ -z "$wt_branch" ] || ! finished "$wt_branch" "$wt_head" 0; }; then
     other_keywords=$(reservation_field "$wt_key" 1) || not_performed "cannot read the reservation for $wt_key"
-    OTHERS="$OTHERS$(printf 'other\t%s\t%s\t%s' "$wt_path" "$wt_branch" "$other_keywords")
+    PROCEED_HINT="${PROCEED_HINT:+$PROCEED_HINT }--proceed $(printf '%q' "$wt_key")"
+    if ! is_proceeded "$wt_key"; then
+      OTHERS="$OTHERS$(printf 'other\t%s\t%s\t%s' "$wt_path" "$wt_key" "$other_keywords")
 "
+    fi
   fi
   wt_path=""; wt_branch=""; wt_head=""
 }
@@ -157,8 +192,9 @@ if [ -n "$ROWS" ]; then
   printf '%s' "$ROWS"
   exit 1
 fi
-if [ -n "$OTHERS" ] && [ "$PROCEED" = 0 ]; then
+if [ -n "$OTHERS" ]; then
   printf '%s' "$OTHERS"
+  printf 'proceed\t%s\n' "$PROCEED_HINT"
   exit 3
 fi
 
