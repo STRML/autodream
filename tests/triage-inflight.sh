@@ -141,63 +141,91 @@ assert_eq "$rc" "0" "the first session reserves"
 out=$(inflight "$r" fix/bookmarks bookmarks crawler); rc=$?
 assert_eq "$rc" "3" "a second session sharing no keyword is shown the other reservation"
 case "$out" in other*fix/walk*queryid\ walk*) ok "with its branch and its keywords" ;; *) no "no other row in: $out" ;; esac
-case "$out" in *"proceed	--proceed fix/walk"*) ok "and prints the exact --proceed flag" ;; *) no "no proceed hint in: $out" ;; esac
+case "$out" in *"proceed	--proceed fix/walk --"*) ok "and prints the exact --proceed flag with -- separator" ;; *) no "no proceed hint in: $out" ;; esac
 assert_eq "$(branch_count "$r" fix/bookmarks)" "0" "and nothing was reserved"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
-assert_eq "$rc" "0" "--proceed <branch> reserves after the session judged the other reservation to be a different item"
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+assert_eq "$rc" "0" "--proceed <branch> -- reserves after the session judged the other reservation to be a different item"
 r=$(new_env)
 out=$(inflight "$r" fix/walk queryid walk); rc=$?
 out=$(inflight "$r" fix/bookmarks bookmarks crawler); rc=$?
 assert_eq "$rc" "3" "first check exits 3 for fix/walk"
 out=$(inflight "$r" fix/second second beta); rc=$?
 assert_eq "$rc" "3" "a third session sees fix/walk"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk "$r/work" fix/second second beta 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk -- "$r/work" fix/second second beta 2>&1); rc=$?
 assert_eq "$rc" "0" "session C reserves under unrelated keywords before B retries"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
 assert_eq "$rc" "3" "a new reservation created after exit 3 is not suppressed by --proceed for only the checked branch"
 if printf '%s\n' "$out" | grep -Eq '^other	.*	fix/second	second beta$'; then ok "the new unmatched reservation is printed"; else no "missing fix/second in: $out"; fi
 if printf '%s\n' "$out" | grep -Eq '^other	.*	fix/walk	'; then no "already-judged fix/walk should not be printed as unmatched: $out"; else ok "already-judged fix/walk is omitted from unmatched rows"; fi
-case "$out" in *"proceed	--proceed fix/second --proceed fix/walk"*) ok "the proceed hint keeps the checked branch and adds the new one" ;; *) no "unexpected proceed hint in: $out" ;; esac
+case "$out" in *"proceed	--proceed fix/second --proceed fix/walk --"*) ok "the proceed hint keeps the checked branch and adds the new one" ;; *) no "unexpected proceed hint in: $out" ;; esac
 assert_eq "$(branch_count "$r" fix/bookmarks)" "0" "and nothing was reserved on the second exit 3"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk --proceed fix/second "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk --proceed fix/second -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
 assert_eq "$rc" "0" "retrying with both checked branches named reserves"
 r=$(new_env)
 out=$(inflight "$r" fix/walk queryid walk); rc=$?
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk "$r/work" fix/walk_two walk_two other 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk -- "$r/work" fix/walk_two walk_two other 2>&1); rc=$?
 assert_eq "$rc" "0" "setup second reservation whose name extends the first"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
 assert_eq "$rc" "3" "--proceed matches branch names exactly, not by prefix"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk "$r/work" fix/queryid-dup queryid 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk -- "$r/work" fix/queryid-dup queryid 2>&1); rc=$?
 assert_eq "$rc" "1" "--proceed never suppresses a reservation that shares a keyword"
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+assert_eq "$rc" "2" "--proceed without -- separator fails closed"
+case "$out" in usage:*) ok "with usage error when -- is missing" ;; *) no "no usage error in: $out" ;; esac
 out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
 assert_eq "$rc" "2" "legacy bare --proceed before repo path fails closed"
 assert_eq "$(branch_count "$r" fix/bookmarks)" "0" "and reserves nothing"
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed /abs/path -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+assert_eq "$rc" "2" "invalid --proceed branch name fails closed after --"
+case "$out" in *"is not a valid --proceed branch name"*) ok "and explains why the --proceed branch was rejected" ;; *) no "no branch validation error in: $out" ;; esac
 out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed 2>&1); rc=$?
 assert_eq "$rc" "2" "bare --proceed with no arguments fails closed"
 case "$out" in usage:*) ok "with usage error" ;; *) no "no usage error in: $out" ;; esac
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed "" "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+assert_eq "$rc" "2" "--proceed followed directly by -- fails closed"
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed "" -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
 assert_eq "$rc" "2" "empty --proceed value fails closed"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed --proceed fix/walk "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed --proceed fix/walk -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
 assert_eq "$rc" "2" "--proceed followed by another flag fails closed"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed=fix/walk "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed=fix/walk -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
 assert_eq "$rc" "2" "--proceed=BRANCH form fails closed with usage"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed $'fix/walk\nfix/walk_two' "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed $'fix/walk\nfix/walk_two' -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
 assert_eq "$rc" "2" "newline in --proceed branch name fails closed"
+r=$(new_env)
+out=$(inflight "$r" "fix/a'b" "a'b" alpha); rc=$?
+assert_eq "$rc" "0" "a branch name containing a quote reserves"
+out=$(inflight "$r" fix/bookmarks bookmarks crawler); rc=$?
+assert_eq "$rc" "3" "and shows up on exit 3"
+case "$out" in *"proceed	--proceed fix/a\\'b --"*) ok "proceed hint shell-escapes branch punctuation" ;; *) no "unescaped proceed hint in: $out" ;; esac
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed "fix/a'b" -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+assert_eq "$rc" "0" "repeatable --proceed matches punctuated branch names"
 r=$(new_env)
 out=$(inflight "$r" fix/a,b a,b alpha); rc=$?
 assert_eq "$rc" "0" "a branch name containing a comma reserves"
 out=$(inflight "$r" fix/bookmarks bookmarks crawler); rc=$?
 assert_eq "$rc" "3" "and shows up on exit 3"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/a,b "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/a,b -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
 assert_eq "$rc" "0" "repeatable --proceed preserves commas inside branch names"
 r=$(new_env)
 out=$(inflight "$r" fix/walk queryid walk); rc=$?
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk "$r/work" fix/second second beta 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk -- "$r/work" fix/second second beta 2>&1); rc=$?
 git -C "$r/work" worktree remove --force "$r/work/.claude/worktrees/fix/walk" >/dev/null 2>&1
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk -- "$r/work" fix/bookmarks bookmarks crawler 2>&1); rc=$?
 assert_eq "$rc" "3" "a removed judged branch drops out of the proceed hint while the active one stays"
-case "$out" in *"proceed	--proceed fix/second"*) ok "proceed hint lists only the active branch" ;; *) no "stale branch in proceed hint: $out" ;; esac
+case "$out" in *"proceed	--proceed fix/second --"*) ok "proceed hint lists only the active branch" ;; *) no "stale branch in proceed hint: $out" ;; esac
 case "$out" in *fix/walk*) no "removed branch leaked into exit 3 output: $out" ;; *) ok "removed branch is absent from exit 3 output" ;; esac
+r=$(new_env)
+mkdir -p "$r/rel"
+git clone -q "$r/origin.git" "$r/rel/frontend" >/dev/null 2>&1
+git clone -q "$r/origin.git" "$r/rel/search-index" >/dev/null 2>&1
+out=$(cd "$r/rel" && PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" frontend fix/walk walk crawl 2>&1); rc=$?
+assert_eq "$rc" "0" "setup relative frontend reservation"
+out=$(cd "$r/rel" && PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" frontend search-index reindex index catalog 2>&1); rc=$?
+assert_eq "$rc" "3" "relative frontend check exits 3 for fix/walk"
+out=$(cd "$r/rel" && PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed frontend search-index reindex index catalog 2>&1); rc=$?
+assert_eq "$rc" "2" "legacy bare --proceed with a relative repo name fails closed instead of shifting into the next repo"
+assert_eq "$(git -C "$r/rel/frontend" branch --list search-index reindex | wc -l | tr -d ' ')" "0" "no branch was created in frontend"
+assert_eq "$(git -C "$r/rel/search-index" branch --list reindex | wc -l | tr -d ' ')" "0" "no branch was created in search-index"
 r=$(new_env)
 out=$(inflight "$r" fix/walk queryid walk); rc=$?
 git -C "$r/work" worktree remove --force "$r/work/.claude/worktrees/fix/walk" >/dev/null 2>&1
@@ -217,7 +245,7 @@ echo "# branch names that differ only by _ and / do not share a reservation file
 r=$(new_env)
 out=$(inflight "$r" fix/walk_thing/x walk_thing queryid); rc=$?
 assert_eq "$rc" "0" "the first session reserves"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk_thing/x "$r/work" fix/walk/thing_x thing_x bookmarks 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk_thing/x -- "$r/work" fix/walk/thing_x thing_x bookmarks 2>&1); rc=$?
 assert_eq "$rc" "0" "a second branch whose old file name would have been the same reserves too"
 assert_eq "$(ls "$r/work/.git/triage-reservations" | wc -l | tr -d ' ')" "2" "each keeps its own reservation file"
 out=$(inflight "$r" fix/queryid-third queryid); rc=$?
@@ -231,7 +259,7 @@ out=$(inflight "$r" fix/bookmarks-y bookmarks queryid); rc=$?
 chmod 644 "$r/work/.git/triage-reservations/fix_swalk-x"
 assert_eq "$rc" "2" "an unreadable reservation exits 2"
 chmod 000 "$r/work/.git/triage-reservations/fix_swalk-x"
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk-x "$r/work" fix/other-y other 2>&1); rc=$?
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk-x -- "$r/work" fix/other-y other 2>&1); rc=$?
 chmod 644 "$r/work/.git/triage-reservations/fix_swalk-x"
 assert_eq "$rc" "2" "an unreadable reservation still exits 2 when named in --proceed"
 
@@ -293,8 +321,8 @@ assert_eq "$rc" "1" "a detached worktree whose reservation shares a keyword is i
 out=$(inflight "$r" fix/other-thing other); rc=$?
 assert_eq "$rc" "3" "and one with unrelated words is listed beside it"
 case "$out" in *"other	"*"/work/.claude/worktrees/fix/walk	fix/walk	walk queryid"*) ok "with its reservation key in column 3" ;; *) no "detached reservation key missing in: $out" ;; esac
-case "$out" in *"proceed	--proceed fix/walk"*) ok "and its exact --proceed flag" ;; *) no "detached proceed hint missing in: $out" ;; esac
-out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk "$r/work" fix/other-thing other 2>&1); rc=$?
+case "$out" in *"proceed	--proceed fix/walk --"*) ok "and its exact --proceed flag" ;; *) no "detached proceed hint missing in: $out" ;; esac
+out=$(PATH="$r/bin:$PATH" PRS_JSON="$r/prs.json" bash "$INFLIGHT" --proceed fix/walk -- "$r/work" fix/other-thing other 2>&1); rc=$?
 assert_eq "$rc" "0" "passing the detached reservation's key to --proceed reserves"
 
 echo "# a worktree outside .claude/worktrees matches on its own name only"

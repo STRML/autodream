@@ -10,20 +10,25 @@ PR_LIST_LIMIT=1000
 HEAD_PR_LIMIT=30
 
 NL=$(printf '\n.'); NL=${NL%.}
-usage(){ echo "usage: triage-inflight.sh [--proceed BRANCH]... REPO BRANCH KEYWORD..." >&2; exit 2; }
+usage(){ echo "usage: triage-inflight.sh [[--proceed BRANCH]... --] REPO BRANCH KEYWORD..." >&2; exit 2; }
 PROCEED_BRANCHES=""
+PROCEED_SEEN=0
+SAW_SEP=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --proceed)
       [ $# -ge 2 ] || usage
       case "$2" in ""|-*|*"$NL"*) usage ;; esac
+      PROCEED_SEEN=1
       PROCEED_BRANCHES="$PROCEED_BRANCHES$2$NL"
       shift 2
       ;;
     --proceed=*) usage ;;
+    --) SAW_SEP=1; shift; break ;;
     *) break ;;
   esac
 done
+[ "$PROCEED_SEEN" = 0 ] || [ "$SAW_SEP" = 1 ] || usage
 [ $# -ge 3 ] || usage
 REPO=$1; BRANCH=$2; shift 2
 KEYWORDS=$(printf '%s' "$*" | tr '[:upper:]' '[:lower:]')
@@ -194,7 +199,7 @@ if [ -n "$ROWS" ]; then
 fi
 if [ -n "$OTHERS" ]; then
   printf '%s' "$OTHERS"
-  printf 'proceed\t%s\n' "$PROCEED_HINT"
+  printf 'proceed\t%s --\n' "$PROCEED_HINT"
   exit 3
 fi
 
