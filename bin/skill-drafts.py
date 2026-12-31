@@ -12,7 +12,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 from collections import Counter
 
 
@@ -27,12 +26,13 @@ NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 HASH = re.compile(r"[0-9a-f]{12}")
 SCOPE_DIGEST = re.compile(r"~[0-9a-f]{64}")
-STAGE_NAME = re.compile(r"\.stage-([1-9][0-9]*)-([0-9]+)-[a-z0-9_]+")
-PROCESS_STARTED = time.time_ns()
 PUBLISHED = "published.txt"
-DRAFTED_FIELDS = ("name", "trigger", "scope", "steps", "script")
+DROPPED = "dropped.txt"
 FILE_PATH = re.compile(r"SKILL\.md|scripts/[a-z0-9][a-z0-9._-]*|references/[a-z0-9][a-z0-9._-]*\.md")
-FRONTMATTER = re.compile(r"\A---\r?\n[\s\S]+?\r?\n---(?:\r?\n|\Z)")
+FRONTMATTER = re.compile(r"\A---\r?\n([\s\S]+?)\r?\n---(?:\r?\n|\Z)")
+FIELD = re.compile(r"([A-Za-z0-9_-]+)[ \t]*:(?:[ \t]+(.*))?")
+ONE_LINE_VALUE = re.compile(r"""[A-Za-z0-9(].*|[|>][-+0-9]*|"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'""")
+NAME_VALUE = re.compile(r"""(['"]?)([a-z0-9-]+)\1(?:[ \t]+#.*)?""")
 BYPASS = ("dangerouslyDisableSandbox", "--dangerously-skip-permissions", "bypassPermissions")
 CREDENTIAL = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|rk|pk)[-_](?:live|test|ant|proj)[-_A-Za-z0-9]{12,}"
@@ -41,6 +41,9 @@ CREDENTIAL = re.compile(
 )
 FILE_LIMIT = 64 * 1024
 TOTAL_LIMIT = 256 * 1024
+MANIFEST_LIMIT = 256 * 1024
+STEP_LIMIT = 2000
+SCOPE_LIMIT = 255
 SLIM_SHAPES = ((100000, 100000, 2500), (240, 200, 2500), (160, 140, 2500), (120, 100, 2000), (80, 80, 1500), (60, 60, 1000))
 STDERR_LIMIT = 2000
 ANSWER_LIMIT = 6 * TOTAL_LIMIT + 16 * 1024
@@ -48,14 +51,7 @@ RENAME_SWAP = 2
 RENAME_EXCHANGE = 2
 AT_FDCWD = -100
 REPORT_CHECK = '. "$1" && report_finishes "$2" "$3"'
-HASH_WORKLIST = """
-. "$1" || exit 1
-while IFS= read -r path || [ -n "$path" ]; do
-    [ -n "$path" ] || continue
-    hash=$(session_hash "$path") || exit 1
-    printf '%s\\0%s\\0' "$hash" "$path"
-done
-"""
+PROJECT_SOURCE = '. "$1" && adapter_run "$2" project "$3"'
 NORMALIZE_SOURCE = """
 . "$1" || exit 1
 if ! _adapter_ok "$2"; then
@@ -82,7 +78,8 @@ def valid_name(value):
 
 def valid_scope(value):
     return (
-        isinstance(value, str) and bool(value.strip()) and value not in (".", "..")
+        isinstance(value, str) and bool(value.strip()) and len(value) <= SCOPE_LIMIT and value not in (".", "..")
+        and value.splitlines() == [value]
         and not any(char in "/\\" or ord(char) < 32 or ord(char) == 127 or 0xD800 <= ord(char) <= 0xDFFF
                     for char in value)
     )
@@ -154,7 +151,7 @@ def read_candidate(raw):
     steps, evidence = candidate["steps"], candidate["evidence"]
     if not isinstance(steps, list) or not 2 <= len(steps) <= 8:
         raise ValueError("candidate steps")
-    if any(not isinstance(step, str) or not step.strip() for step in steps):
+    if any(not isinstance(step, str) or not step.strip() or len(step) > STEP_LIMIT for step in steps):
         raise ValueError("candidate step")
     if not isinstance(evidence, list) or not 1 <= len(evidence) <= 5:
         raise ValueError("candidate evidence")
@@ -168,6 +165,32 @@ def read_candidate(raw):
             raise ValueError("candidate NUL")
         item.encode("utf-8")
     return candidate
+
+
+def frontmatter_name(text):
+    block = FRONTMATTER.match(text)
+    name = key = None
+    for line in block[1].replace("\r\n", "\n").split("\n") if block else ():
+        if len(line.splitlines()) > 1:
+            return None
+        if not line.strip() or line.startswith("#"):
+            continue
+        if line.startswith((" ", "\t", "- ")):
+            if key in (None, "name"):
+                return None
+            continue
+        field = FIELD.fullmatch(line)
+        if not field:
+            return None
+        key, value = field[1], (field[2] or "").rstrip()
+        if key == "name":
+            named = NAME_VALUE.fullmatch(value)
+            if name or not named:
+                return None
+            name = named[2]
+        elif not name and not ONE_LINE_VALUE.fullmatch(value):
+            return None
+    return name
 
 
 def read_answer(path, name):
@@ -194,8 +217,8 @@ def read_answer(path, name):
         if len(data) > FILE_LIMIT:
             raise ValueError("draft file exceeds 64 KiB")
         contents[rel] = data
-    if "SKILL.md" not in contents or not FRONTMATTER.match(contents["SKILL.md"].decode("utf-8")):
-        raise ValueError("missing SKILL.md frontmatter")
+    if "SKILL.md" not in contents or frontmatter_name(contents["SKILL.md"].decode("utf-8")) != name:
+        raise ValueError("SKILL.md frontmatter is missing, unsupported or does not name the skill")
     if sum(map(len, contents.values())) > TOTAL_LIMIT:
         raise ValueError("draft exceeds 256 KiB")
     return contents
@@ -218,13 +241,11 @@ def worklist(day, snapshots):
     folder = STATE / "findings" / day
     if folder.is_symlink():
         raise OSError("session worklist directory is a symlink")
-    command = ["/bin/bash", "-c", HASH_WORKLIST, "skill-drafts", BIN / "lib-project.sh"]
     if snapshots is not None and day not in snapshots:
         raise OSError(f"no runner snapshot for {day}")
     expected_work, expected_sources = snapshots[day] if snapshots is not None else (None, None)
     work = ledger_bytes(folder, "sessions.txt", expected_work)
     source_map = ledger_bytes(folder, "sessions-source.txt", expected_sources)
-    raw = subprocess.check_output(command, input=work)
     sources = {}
     for line in source_map.decode("ascii").splitlines():
         digest, source = line.split("\t")
@@ -232,9 +253,8 @@ def worklist(day, snapshots):
             raise ValueError("duplicate hash in sessions-source.txt")
         sources[digest] = source
     paths = {}
-    entries = raw.split(b"\0")
-    for key, value in zip(entries[::2], entries[1::2]):
-        digest, path = key.decode("ascii"), Path(os.fsdecode(value))
+    for line in filter(None, work.split(b"\n")):
+        digest, path = hashlib.sha1(line).hexdigest()[:12], Path(os.fsdecode(line))
         if digest in paths and paths[digest] != path:
             paths[digest] = None
         else:
@@ -304,47 +324,45 @@ def draft_lock(root, action=None):
         yield
 
 
-def stage_owner_gone(pid, recorded_ns):
+@contextlib.contextmanager
+def warn_on_failure(action):
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    except (PermissionError, OverflowError):
-        return False
-    try:
-        started = subprocess.check_output(
-            ["ps", "-o", "lstart=", "-p", str(pid)], encoding="ascii", stderr=subprocess.DEVNULL,
-            env=dict(os.environ, LC_ALL="C", TZ="UTC0"),
-        ).strip()
-        started_at = datetime.datetime.strptime(started, "%a %b %d %H:%M:%S %Y").replace(tzinfo=datetime.timezone.utc)
-    except (OSError, ValueError, subprocess.CalledProcessError):
-        return False
-    return int(started_at.timestamp()) > recorded_ns // 1_000_000_000
-
-
-def remove_stage(path):
-    try:
-        shutil.rmtree(path)
+        yield
     except OSError as error:
-        print(f"WARNING: skill-drafts: could not remove stage: {error}", file=sys.stderr)
+        print(f"WARNING: skill-drafts: could not {action}: {error}", file=sys.stderr)
 
 
-def clean_stages(root):
+@contextlib.contextmanager
+def owned_stage(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def clean_leftovers(root):
     for path in root.glob(".stage-*"):
-        match = STAGE_NAME.fullmatch(path.name)
-        if not match or path.is_symlink() or not path.is_dir():
-            continue
-        if stage_owner_gone(int(match[1]), int(match[2])):
-            remove_stage(path)
+        with warn_on_failure("remove stage"), contextlib.suppress(BlockingIOError), owned_stage(path):
+            shutil.rmtree(path)
+    for name in (PUBLISHED, DROPPED):
+        for path in root.glob(ledger_prefix(name) + "*"):
+            with warn_on_failure("remove ledger temp"):
+                path.unlink()
 
 
 @contextlib.contextmanager
 def draft_stage(root):
-    stage = Path(tempfile.mkdtemp(prefix=f".stage-{os.getpid()}-{PROCESS_STARTED}-", dir=root))
-    try:
-        yield stage
-    finally:
-        remove_stage(stage)
+    with contextlib.ExitStack() as ownership:
+        with draft_lock(root):
+            stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=root))
+            ownership.enter_context(owned_stage(stage))
+        try:
+            yield stage
+        finally:
+            with warn_on_failure("remove stage"):
+                shutil.rmtree(stage)
 
 
 def read_manifest(folder):
@@ -352,7 +370,7 @@ def read_manifest(folder):
         return None
     try:
         with regular_file(folder / "MANIFEST.json") as manifest:
-            return json_object(manifest.read(16 * 1024))
+            return json_object(manifest.read(MANIFEST_LIMIT))
     except (OSError, ValueError):
         return None
 
@@ -363,7 +381,7 @@ def evidence_ids(items):
 
 def unchanged(destination, candidate, evidence):
     manifest = read_manifest(destination)
-    if manifest is None or any(manifest.get(key) != candidate[key] for key in DRAFTED_FIELDS):
+    if manifest is None or any(manifest.get(key) != candidate[key] for key in ("name", "scope")):
         return False
     skill = destination / "SKILL.md"
     if not skill.is_file() or skill.is_symlink():
@@ -382,12 +400,14 @@ def optional_lines(path):
         return []
 
 
-def record_publication(root, key):
-    ledger = root / PUBLISHED
+def ledger_prefix(name):
+    return f".{Path(name).stem}-"
+
+
+def append_to_ledger(root, name, key):
+    ledger = root / name
     keys = optional_lines(ledger)
-    if key in keys:
-        return
-    with tempfile.NamedTemporaryFile(dir=root, prefix=".published-", mode="w", encoding="utf-8", delete=False) as output:
+    with tempfile.NamedTemporaryFile(dir=root, prefix=ledger_prefix(name), mode="w", encoding="utf-8", delete=False) as output:
         pending = Path(output.name)
         try:
             output.write("\n".join([*keys, key]) + "\n")
@@ -397,20 +417,35 @@ def record_publication(root, key):
             pending.unlink(missing_ok=True)
 
 
-def exclusions(folder):
+def current_notes(day):
+    with tempfile.TemporaryDirectory() as scratch:
+        folder = Path(scratch) / day
+        subprocess.run(["/bin/bash", support("vault-notes.sh"), "collect", folder], check=True,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       env=dict(os.environ, AUTODREAM_VAULT_DIR="", AUTODREAM_TAGS_FILE=os.devnull))
+        return optional_lines(folder / "operator-notes.md")
+
+
+def installed_skills(folder):
     installed = set()
-    declined = set()
     inventory = optional_lines(folder / "skills-inventory.txt")
     if not inventory:
         raise ValueError("skills inventory is missing")
     for line in inventory:
-        if line == "# skills-inventory.txt unavailable":
-            raise ValueError("skills inventory is unavailable")
+        if line.startswith("# skills-inventory.txt unavailable"):
+            raise ValueError("skills inventory is unavailable or incomplete")
         if line and not line.startswith("#"):
             listed = line.split("\t", 1)[0].strip()
             installed.update((listed, listed.rsplit(":", 1)[-1]))
+    return installed
+
+
+def declined_keys(notes):
+    if not notes:
+        raise ValueError("operator notes are missing")
+    declined = set()
     expired = False
-    for line in optional_lines(folder / "operator-notes.md"):
+    for line in notes:
         if line.startswith("## "):
             if line.startswith("## note: ") and line.endswith(" — UNREADABLE"):
                 raise ValueError("operator notes are unreadable")
@@ -422,7 +457,42 @@ def exclusions(folder):
             )
             if match:
                 declined.add(match[1])
-    return installed, declined
+    return declined
+
+
+def has_skill(skill_dirs, name):
+    return any((folder / name).is_dir() for folder in skill_dirs)
+
+
+def refusal(root, folder, day, candidate, dropped, skill_dirs):
+    name, scope = candidate["name"], candidate["scope"]
+    key = draft_key(name, scope)
+    installed = installed_skills(folder)
+    declined = declined_keys(optional_lines(folder / "operator-notes.md")) | declined_keys(current_notes(day))
+    if key in optional_lines(root / PUBLISHED):
+        return "published"
+    if (scope == "global" and name in installed) or has_skill(skill_dirs, name):
+        return "installed"
+    if decline_key(name, scope) in declined:
+        return "declined"
+    if optional_lines(root / DROPPED).count(key) != dropped.count(key):
+        return "dropped"
+    return None
+
+
+def repository_skill_dirs(source, session):
+    project = subprocess.run(["/bin/bash", "-c", PROJECT_SOURCE, "skill-drafts", BIN / "adapters.sh", source, session],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    cwd = os.fsdecode(project.stdout).rstrip("\n")
+    if project.returncode or not cwd:
+        return []
+    git = subprocess.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    roots = [cwd]
+    if git.returncode == 0:
+        checkout, common = os.fsdecode(git.stdout).split("\n")[:2]
+        roots += [checkout, os.path.dirname(common)]
+    return [Path(root, skills) for root in roots for skills in (".agents/skills", ".claude/skills")]
 
 
 def confined_tool(confiner):
@@ -455,7 +525,7 @@ def engine_prefix(confiner, tool, stage):
     return prefix
 
 
-def day_evidence(work, path, source, day):
+def day_evidence(work, path, source, day, windowed):
     normalized = work / "normalized.jsonl"
     subprocess.run(
         ["/bin/bash", "-c", NORMALIZE_SOURCE, "skill-drafts", BIN / "adapters.sh",
@@ -463,6 +533,8 @@ def day_evidence(work, path, source, day):
     )
     if normalized.is_file():
         path = normalized
+    if not windowed:
+        return path
     next_day = datetime.date.fromisoformat(day) + datetime.timedelta(days=1)
     window = ["/bin/bash", support("session-window.sh")]
     bounds = subprocess.check_output([*window, "bounds", day, str(next_day)]).decode("ascii").split()
@@ -492,14 +564,14 @@ def fit_transcript(dayfile, slim):
     raise ValueError("cannot fit an evidence transcript under 256 KiB")
 
 
-def slim_evidence(stage, resolved, counts):
+def slim_evidence(stage, resolved, counts, windowed):
     transcripts = []
     last_error = None
     for item, path, source in resolved:
         slim = stage / f"transcript-{len(transcripts) + 1}.jsonl"
         try:
             with tempfile.TemporaryDirectory(dir=stage.parent) as work:
-                dayfile = day_evidence(Path(work), path, source, item["date"])
+                dayfile = day_evidence(Path(work), path, source, item["date"], windowed)
                 fit_transcript(dayfile, slim)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             counts["unreadable"] += 1
@@ -606,7 +678,7 @@ def prepare_draft(stage, contents, candidate, evidence, day, model):
         if rel.startswith("scripts/"):
             file.chmod(0o700)
             check_script(file, data, cache)
-    manifest = {key: candidate[key] for key in DRAFTED_FIELDS}
+    manifest = {key: candidate[key] for key in ("name", "trigger", "scope", "steps", "script")}
     manifest.update(evidence=evidence, report_date=day, model=model,
                     drafted_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
     (staged / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -625,8 +697,8 @@ def skip(counts, reason):
     counts[reason] += 1
 
 
-def draft_candidates(root, rows, day, limit, counts, installed, declined):
-    published = set(optional_lines(root / PUBLISHED))
+def draft_candidates(root, folder, rows, day, limit, counts, windowed):
+    dropped = optional_lines(root / DROPPED)
     model = os.environ.get("AUTODREAM_SKILL_DRAFT_MODEL") or "claude-sonnet-5-5"
     seconds = int(os.environ.get("AUTODREAM_SKILL_DRAFT_TIMEOUT", "600"))
     if seconds < 1:
@@ -647,17 +719,12 @@ def draft_candidates(root, rows, day, limit, counts, installed, declined):
             continue
         name = candidate["name"]
         scope = candidate["scope"]
-        key = draft_key(name, scope)
-        if key in published:
-            skip(counts, "published")
-            continue
-        if scope == "global" and (name in installed or (AGENTS / name).is_dir() or (CLAUDE / name).is_dir()):
-            skip(counts, "installed")
-            continue
-        if decline_key(name, scope) in declined:
-            skip(counts, "declined")
-            continue
+        skill_dirs = [AGENTS, CLAUDE] if scope == "global" else []
         try:
+            reason = refusal(root, folder, day, candidate, dropped, skill_dirs)
+            if reason:
+                skip(counts, reason)
+                continue
             unreadable = counts["unreadable"]
             resolved = resolve_evidence(candidate, ledgers, snapshots, counts)
             if not resolved:
@@ -665,11 +732,16 @@ def draft_candidates(root, rows, day, limit, counts, installed, declined):
                     raise ValueError("no usable evidence transcripts")
                 skip(counts, "no_evidence")
                 continue
-            destination = root / key
+            if scope != "global":
+                skill_dirs = [skills for _, path, source in resolved for skills in repository_skill_dirs(source, path)]
+                if has_skill(skill_dirs, name):
+                    skip(counts, "installed")
+                    continue
+            destination = root / draft_key(name, scope)
             with draft_stage(root) as stage:
                 worker = stage / "worker"
                 worker.mkdir()
-                transcripts = slim_evidence(worker, resolved, counts)
+                transcripts = slim_evidence(worker, resolved, counts, windowed)
                 evidence = [{"date": item["date"], "hash": item["hash"]} for item in transcripts]
                 if unchanged(destination, candidate, evidence):
                     skip(counts, "unchanged")
@@ -681,11 +753,11 @@ def draft_candidates(root, rows, day, limit, counts, installed, declined):
                 contents = worker_answer(prefix, worker, candidate, transcripts, model, seconds)
                 staged = prepare_draft(stage, contents, candidate, evidence, day, model)
                 with draft_lock(root):
-                    if key in optional_lines(root / PUBLISHED):
-                        published.add(key)
-                        skip(counts, "published")
-                    elif unchanged(destination, candidate, evidence):
-                        skip(counts, "unchanged")
+                    reason = refusal(root, folder, day, candidate, dropped, skill_dirs)
+                    if not reason and unchanged(destination, candidate, evidence):
+                        reason = "unchanged"
+                    if reason:
+                        skip(counts, reason)
                     else:
                         replace_draft(staged, destination)
                         counts["written"] += 1
@@ -710,11 +782,14 @@ def build(day):
         return
     folder = STATE / "findings" / day
     stats = folder / "run-stats.txt"
+    windowed = os.environ.get("AUTODREAM_WINDOW") != "0"
     if stats.exists():
         with regular_file(stats) as report_stats:
-            if any(line.startswith(b"procedures: ") for line in report_stats):
-                print("skill_drafts: unmeasured")
-                return
+            lines = report_stats.read().splitlines()
+        if any(line.startswith(b"procedures: ") for line in lines):
+            print("skill_drafts: unmeasured")
+            return
+        windowed = windowed and b"session_window: off" not in lines
     try:
         with regular_file(folder / "skill-candidates.jsonl") as records:
             rows = [line for line in records if line.strip()]
@@ -726,8 +801,10 @@ def build(day):
         raise ValueError("draft limit must be nonnegative")
     if rows and limit:
         try:
-            installed, declined = exclusions(folder)
-        except (OSError, ValueError) as error:
+            installed_skills(folder)
+            declined_keys(optional_lines(folder / "operator-notes.md"))
+            declined_keys(current_notes(day))
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
             print(f"skill-drafts: {error}", file=sys.stderr)
             print("skill_drafts: unmeasured")
             return
@@ -735,9 +812,9 @@ def build(day):
         root = draft_root(create=bool(rows and limit))
         if root.exists():
             with draft_lock(root):
-                clean_stages(root)
+                clean_leftovers(root)
             if rows and limit:
-                draft_candidates(root, rows, day, limit, counts, installed, declined)
+                draft_candidates(root, folder, rows, day, limit, counts, windowed)
     except Unconfined as error:
         print(f"skill-drafts: {error}", file=sys.stderr)
         print_summary(counts)
@@ -778,8 +855,10 @@ def retire_draft(key, action):
         target = root / key
         if target.is_symlink() or (target.exists() and not target.is_dir()):
             raise OSError("refusing to retire a symlink or a non-directory")
-        if publishing:
-            record_publication(root, key)
+        if not publishing:
+            append_to_ledger(root, DROPPED, key)
+        elif key not in optional_lines(root / PUBLISHED):
+            append_to_ledger(root, PUBLISHED, key)
         if target.exists():
             shutil.rmtree(target)
 

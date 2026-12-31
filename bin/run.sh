@@ -92,6 +92,8 @@ FINDINGS_DIR="$AUTODREAM_DIR/findings/$TARGET_DATE"
 REPORT_PATH="$DREAMS_DIR/$TARGET_DATE.md"
 RUN_LOG="$LOG_DIR/run-$TARGET_DATE.log"
 SESSIONS_LIST="$FINDINGS_DIR/sessions.txt"
+L2_STDOUT="$FINDINGS_DIR/report.stdout"   # L2 holds no Write tool: the report arrives on stdout
+SKILL_DRAFTS_PENDING="$FINDINGS_DIR/skill-drafts.pending"
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -270,6 +272,7 @@ fatal_exit() {
     printf 'runner_dirty: %s\n' "$RUNNER_DIRTY"
     printf 'fatal: %s\n' "$reason"
     printf 'sessions_triaged: 0\n'
+    printf 'skill_drafts: no report\n'
     printf '%s' "${REMOTE_SYNC_LINES:-}"
   } > "$FINDINGS_DIR/run-stats.txt" 2>/dev/null || true
   notify_fatal "$reason"
@@ -2314,8 +2317,9 @@ write_procedures() {
     | sed -n 's/^\([a-z_]*\)=\([0-9]*\)$/procedures_\1: \2/p' >> "$FINDINGS_DIR/run-stats.txt"
 }
 
-skill_draft_status() {
-  printf 'skill_drafts: %s\n' "$1" >> "$FINDINGS_DIR/run-stats.txt"
+record_skill_drafts() {
+  grep -q '^skill_drafts: ' "$FINDINGS_DIR/run-stats.txt" 2>/dev/null \
+    || printf '%s\n' "$1" >> "$FINDINGS_DIR/run-stats.txt"
 }
 
 snapshot_skill_session_ledgers() {
@@ -2345,7 +2349,7 @@ retire_skill_candidates() {
 stage_skill_candidates() {
   local file="$FINDINGS_DIR/skill-candidates.jsonl" tmp rc=1
   [ ! -e "$file" ] && [ ! -L "$file" ] || return 1
-  tmp=$(mktemp "$file.tmp-XXXXXX") || return 1
+  tmp=$(mktemp "$file.tmp.XXXXXX") || return 1
   if report_skill_lines "$L2_STDOUT" > "$tmp"; then
     if [ -s "$tmp" ]; then
       if mv -f "$tmp" "$file"; then return 0; fi
@@ -2360,31 +2364,80 @@ stage_skill_candidates() {
   return "$rc"
 }
 
+publish_skill_candidates() {
+  stage_skill_candidates
+  case $? in
+    0) ;;
+    3) log "WARNING: malformed skill candidate block in the L2 capture"
+       SKILL_CANDIDATES_STATUS=unmeasured ;;
+    *) log "WARNING: could not publish skill-candidates.jsonl; skipping skill drafts"
+       SKILL_CANDIDATES_STATUS=failed ;;
+  esac
+}
+
+clear_skill_drafts_pending() {
+  rm -f "$SKILL_DRAFTS_PENDING" || log "WARNING: could not remove $SKILL_DRAFTS_PENDING; a later trigger may draft $TARGET_DATE again"
+}
+
+mark_skill_drafts_pending() {
+  local tmp
+  [ -z "$SKILL_CANDIDATES_STATUS" ] && [ "${AUTODREAM_SKILL_DRAFTS:-1}" != 0 ] || return 0
+  if tmp=$(mktemp "$SKILL_DRAFTS_PENDING.tmp.XXXXXX"); then
+    if printf '%s\n' "$SKILL_SESSION_LEDGERS" > "$tmp" && mv -f "$tmp" "$SKILL_DRAFTS_PENDING"; then return 0; fi
+    rm -f "$tmp"
+  fi
+  log "WARNING: could not record pending skill drafts; a killed run will not resume them"
+}
+
+publish_l2_report() {
+  if [ "$CONSUME_SAFE" = 1 ]; then
+    rm -f "$REPORT_PATH" || return 1
+    mark_skill_drafts_pending
+  fi
+  mv "$REPORT_PATH.tmp" "$REPORT_PATH"
+}
+
+resume_skill_drafts() {
+  [ -f "$SKILL_DRAFTS_PENDING" ] || return 0
+  log "an earlier run delivered $TARGET_DATE and stopped before skill drafting ended; resuming the drafts"
+  sweep_killed_leftovers
+  if ! SKILL_SESSION_LEDGERS=$(cat "$SKILL_DRAFTS_PENDING"); then
+    log "WARNING: could not read $SKILL_DRAFTS_PENDING; skipping skill drafts"
+    SKILL_CANDIDATES_STATUS=unmeasured
+  fi
+  [ -e "$FINDINGS_DIR/skill-candidates.jsonl" ] || publish_skill_candidates
+  run_skill_drafts 1
+}
+
 run_skill_drafts() {
   local helper out
   if [ "$1" != 1 ] || ! report_complete; then
-    skill_draft_status 'no report'
+    out='skill_drafts: no report'
   elif [ -n "$SKILL_CANDIDATES_STATUS" ]; then
-    skill_draft_status "$SKILL_CANDIDATES_STATUS"
+    out="skill_drafts: $SKILL_CANDIDATES_STATUS"
   elif grep -q '^procedures: ' "$FINDINGS_DIR/run-stats.txt"; then
-    skill_draft_status unmeasured
+    out='skill_drafts: unmeasured'
   elif [ "${AUTODREAM_SKILL_DRAFTS:-1}" = 0 ]; then
-    skill_draft_status off
+    out='skill_drafts: off'
   else
     helper="${AUTODREAM_SKILL_DRAFTS_BIN-$(find_lib skill-drafts.sh)}"
     if [ ! -r "$helper" ]; then
       log "WARNING: skill-drafts.sh not found; skipping skill drafts"
-      skill_draft_status 'helper missing'
+      out='skill_drafts: helper missing'
     elif out=$(AUTODREAM_DIR="$AUTODREAM_DIR" DREAMS_DIR="$DREAMS_DIR" CLAUDE_BIN="$CLAUDE_BIN" \
       AUTODREAM_SKILL_SESSION_LEDGERS="$SKILL_SESSION_LEDGERS" \
       /bin/bash "$helper" "$TARGET_DATE" 2>>"$RUN_LOG") && [[ "$out" == skill_drafts* ]]; then
       log "$out"
-      printf '%s\n' "$out" >> "$FINDINGS_DIR/run-stats.txt"
     else
       log "WARNING: skill-drafts.sh failed; continuing with the report"
-      skill_draft_status failed
+      out='skill_drafts: failed'
     fi
     clean_work_bucket
+  fi
+  if record_skill_drafts "$out"; then
+    clear_skill_drafts_pending
+  else
+    log "WARNING: could not record '$out' in run-stats.txt; a later trigger will run pending skill drafts again"
   fi
 }
 
@@ -2914,7 +2967,7 @@ dispatch_l1() { # one parallel pass; idempotent worker → only the still-missin
 
 write_adapter_inputs() {
   local inv="$FINDINGS_DIR/skills-inventory.txt" facts="$FINDINGS_DIR/adapter-facts.md"
-  local srcs src out any_ok=0 body
+  local srcs src out any_ok=0 body failed=""
   srcs=$(printf '%s\n' "$AUTODREAM_SOURCE_MAP" | awk -F'\t' 'NF >= 2 && !seen[$2]++ { print $2 }')
   body=""
   for src in $ENABLED_ADAPTERS; do
@@ -2922,12 +2975,14 @@ write_adapter_inputs() {
       any_ok=1
       body="${body}${out}"$'\n'
     else
+      failed="$failed $src"
       log "  skills inventory unavailable from the $src adapter"
     fi
   done
   if [ "$any_ok" = "1" ]; then
     {
       printf '# skills-inventory.txt — authoritative active on-disk skill list for L2 (adapters: %s)\n' "$(printf '%s' "$ENABLED_ADAPTERS" | tr ' ' ',')"
+      [ -z "$failed" ] || printf '# skills-inventory.txt unavailable from:%s\n' "$failed"
       printf '%s' "$body" | awk -F'\t' 'NF && !seen[$1]++'
     } > "$inv" 2>/dev/null || printf '# skills-inventory.txt unavailable\n' > "$inv"
   else
@@ -3020,8 +3075,16 @@ report_scripts_stats() {
 }
 
 collect_operator_notes() {
+  local notes="$FINDINGS_DIR/operator-notes.md"
+  if ! rm -f "$notes"; then
+    log "WARNING: could not clear an earlier operator-notes.md; skipping skill drafts"
+    SKILL_CANDIDATES_STATUS=unmeasured
+  fi
   if [ -x "$VAULT_NOTES" ]; then
-    "$VAULT_NOTES" collect "$FINDINGS_DIR" || log "operator-note collection failed (continuing)"
+    if ! "$VAULT_NOTES" collect "$FINDINGS_DIR"; then
+      log "operator-note collection failed (continuing)"
+      rm -f "$notes"
+    fi
   else
     log "vault-notes.sh not found at $VAULT_NOTES; skipping operator-note collection"
   fi
@@ -3274,13 +3337,14 @@ run_body() {
 
   sweep_stranded_pins
 
+  SKILL_CANDIDATES_STATUS=""
+  SKILL_SESSION_LEDGERS=""
   if report_finishes_date && [ "${AUTODREAM_FORCE:-0}" != "1" ]; then
     log "report already exists for $TARGET_DATE ($REPORT_PATH); nothing to do (AUTODREAM_FORCE=1 to rebuild)"
+    resume_skill_drafts
     write_run_outcome noop
     return 0
   fi
-  SKILL_CANDIDATES_STATUS=""
-  SKILL_SESSION_LEDGERS=""
   if [ -s "$REPORT_PATH" ] && [ "${AUTODREAM_FORCE:-0}" != "1" ]; then
     log "report at $REPORT_PATH lacks the open-questions marker; treating $TARGET_DATE as unfinished and rebuilding it"
   fi
@@ -3486,6 +3550,7 @@ EOF
         { print }
       ' "$REPORT_PATH.tmp" > "$REPORT_PATH.threads" && mv "$REPORT_PATH.threads" "$REPORT_PATH.tmp"
     fi
+    clear_skill_drafts_pending
     if [ "$STUB_WRITTEN" = 0 ] && mv -f "$REPORT_PATH.tmp" "$REPORT_PATH"; then
       drop_stale_report_copies
       if ! retire_skill_candidates; then
@@ -3495,6 +3560,7 @@ EOF
     else
       rm -f "$REPORT_PATH.tmp" "$REPORT_PATH.threads"
       log_fatal "could not publish the report for $TARGET_DATE (no sessions were triaged, and the stub could not be staged or renamed into place)"
+      record_skill_drafts 'skill_drafts: no report'
       fatal_exit
       return 1
     fi
@@ -3507,7 +3573,7 @@ EOF
       run_skill_drafts 1
     else
       log "WARNING: the stub report for $TARGET_DATE could not be written (exit $STUB_WRITTEN); not reporting it as delivered"
-      skill_draft_status 'no report'
+      record_skill_drafts 'skill_drafts: no report'
     fi
     log "===== autodream end: $(date) ====="
     return 0
@@ -4012,7 +4078,7 @@ PY
     log "a later run will retry the $MISSING session(s) still missing; findings so far are kept"
     printf 'network_down_seconds_l2: 0\n' >> "$FINDINGS_DIR/run-stats.txt"
     printf 'network_deferred_l2: no\n' >> "$FINDINGS_DIR/run-stats.txt"
-    skill_draft_status 'no report'
+    record_skill_drafts 'skill_drafts: no report'
     clean_work_bucket
     return 1
   fi
@@ -4026,6 +4092,7 @@ PY
   if ! fingerprint_unchanged report_output_fingerprint "$REPORT_OUT_FP"; then
     report_scripts_unavailable "the report files changed after collection or could not be hashed (an L1 worker that is not confined can write here)" || {
       log_fatal "cannot clear the report files in $FINDINGS_DIR after they changed; refusing to let L2 read them"
+      record_skill_drafts 'skill_drafts: no report'
       fatal_exit; return 1
     }
   fi
@@ -4060,11 +4127,11 @@ PY
   L2_ATTEMPTED=0
   L2_DELIVERED=0
   L2_START=$(date +%s)
-  L2_STDOUT="$FINDINGS_DIR/report.stdout"   # L2 holds no Write tool: the report arrives on stdout
   L2_RC=1
   for attempt in $(seq 1 "$L2_ATTEMPTS"); do
     L2_ATTEMPTED=1
     log "L2 aggregation attempt $attempt/$L2_ATTEMPTS..."
+    clear_skill_drafts_pending
     if [ -e "$FINDINGS_DIR/pins.jsonl" ]; then
       if STALE_PINS=$(mktemp "$FINDINGS_DIR/pins.jsonl.stale-XXXXXX") \
          && mv -f "$FINDINGS_DIR/pins.jsonl" "$STALE_PINS"; then
@@ -4108,7 +4175,7 @@ PY
       write_session_cwds "$FINDINGS_DIR" || log "WARNING: could not write session-cwds.tsv; Lately will fall back to project buckets"
       if report_body "$L2_STDOUT" > "$REPORT_PATH.body" \
          && { LC_ALL=C awk '!/^<!-- autodream:remote-short=.* -->$/' "$REPORT_PATH.body" && remote_short_line; } > "$REPORT_PATH.tmp" \
-         && mv "$REPORT_PATH.tmp" "$REPORT_PATH"; then
+         && publish_l2_report; then
         L2_COMPLETE=1
       else
         log "WARNING: could not stage the sentinel-stripped report at $REPORT_PATH"
@@ -4157,14 +4224,7 @@ PY
   retire_superseded_report_copies
 
   if [ "$CONSUME_SAFE" = 1 ] && [ "$L2_DELIVERED" = 1 ] && report_complete && [ -z "$SKILL_CANDIDATES_STATUS" ]; then
-    stage_skill_candidates
-    case $? in
-      0) ;;
-      3) log "WARNING: malformed skill candidate block in the L2 capture"
-         SKILL_CANDIDATES_STATUS=unmeasured ;;
-      *) log "WARNING: could not publish skill-candidates.jsonl; skipping skill drafts"
-         SKILL_CANDIDATES_STATUS=failed ;;
-    esac
+    publish_skill_candidates
   fi
 
   if [ -f "$REPORT_PATH" ]; then

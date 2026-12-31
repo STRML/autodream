@@ -6157,6 +6157,11 @@ test_unavailable_skills_inventory_says_so(){
   assert_grep "$(fdir "$root")/skills-inventory.txt" '^# skills-inventory.txt unavailable' "the sentinel line is written"
   assert_file "$(fdir "$root")/skill-candidates.jsonl" "the valid candidate stays available for triage"
   assert_grep "$(fdir "$root")/run-stats.txt" '^skill_drafts: unmeasured$' "the sentinel suppresses draft workers"
+  AUTODREAM_FORCE=1 ADAPTERS_ROOT="$ad" AUTODREAM_ADAPTERS=claude,codex L1_CONFINE_TOOL=missing \
+    MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$candidate" run_dream_omp "$root"
+  assert_grep "$(fdir "$root")/skills-inventory.txt" '^# skills-inventory.txt unavailable from: claude$' "one failed adapter is named in the inventory"
+  assert_eq "$(head -n 1 "$(fdir "$root")/skills-inventory.txt" | cut -c1-25)" "# skills-inventory.txt — " "and the lists from the others stay usable"
+  assert_grep "$(fdir "$root")/run-stats.txt" '^skill_drafts: unmeasured$' "a partial inventory suppresses draft workers"
   rm -rf "$root"
 }
 
@@ -7859,6 +7864,175 @@ test_skill_drafts_l1_cannot_widen_worklist(){
     "drafting refuses the changed worklist before probing confinement"
 }
 
+test_skill_drafts_killed_run_resumes(){
+  local draft_root draft_fd draft_rows draft_candidate point calls ledgers
+  for point in publish draft; do
+    setup_skill_drafts_run
+    mkdir -p "$draft_root/kill-shim"
+    cat > "$draft_root/helper" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$AUTODREAM_SKILL_SESSION_LEDGERS" >> "$AUTODREAM_DIR/helper-ledgers"
+[ "${KILL_POINT:-}" != draft ] || { kill -9 "$(cat "$AUTODREAM_DIR/locks/run-$1.lock/pid")"; exit 1; }
+[ -s "$AUTODREAM_DIR/findings/$1/skill-candidates.jsonl" ] || exit 1
+printf 'skill_drafts: written=1 skipped=0 failed=0 candidates=1\n'
+EOF
+    cat > "$draft_root/kill-shim/mv" <<'EOF'
+#!/bin/bash
+for last; do :; done
+case "${KILL_POINT:-} $last" in
+  "publish "*/skill-candidates.jsonl) kill -9 "$PPID"; exit 1 ;;
+esac
+exec /bin/mv "$@"
+EOF
+    chmod +x "$draft_root/kill-shim/mv"
+    KILL_POINT="$point" PATH="$draft_root/kill-shim:$PATH" AUTODREAM_SKILL_DRAFTS_BIN="$draft_root/helper" \
+      MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root" 2>/dev/null
+    assert_eq "$(cat "$draft_root/run.exit")" 137 "the run was killed at $point"
+    assert_file "$draft_root/dreams/$DATE.md" "after it delivered the report"
+    assert_nogrep "$draft_fd/run-stats.txt" '^skill_drafts:' "and before drafting was recorded"
+    cp "$draft_root/dreams/$DATE.md" "$draft_root/before.md"
+    AUTODREAM_SKILL_DRAFTS_BIN="$draft_root/helper" run_dream "$draft_root"
+    assert_eq "$(cat "$draft_root/run.exit")" 0 "the next trigger succeeds"
+    assert_grep "$draft_fd/run-stats.txt" '^skill_drafts: written=1 skipped=0 failed=0 candidates=1$' "and finishes the drafts"
+    assert_eq "$(cat "$draft_rows")" "$draft_candidate" "from the candidates in the delivered report"
+    assert_eq "$(find "$draft_fd" -name 'skill-*.tmp*' -o -name 'skill-drafts.pending')" "" "with no temp or pending file left"
+    cmp -s "$draft_root/before.md" "$draft_root/dreams/$DATE.md" && ok "the report is not rebuilt" || no "the resume changed the report"
+    ledgers=$(tail -n 1 "$draft_root/autodream/helper-ledgers")
+    assert_eq "$ledgers" "$DATE"$'\t'"$(shasum -a 256 < "$draft_fd/sessions.txt" | cut -d ' ' -f1)"$'\t'"$(shasum -a 256 < "$draft_fd/sessions-source.txt" | cut -d ' ' -f1)" \
+      "the resumed helper gets the ledger digests taken before L1"
+    calls=$(wc -l < "$draft_root/autodream/helper-ledgers")
+    AUTODREAM_SKILL_DRAFTS_BIN="$draft_root/helper" run_dream "$draft_root"
+    assert_eq "$(wc -l < "$draft_root/autodream/helper-ledgers")" "$calls" "a finished date is not drafted again"
+    remove_path "$draft_root"
+  done
+}
+
+test_skill_drafts_resume_needs_the_delivered_attempt(){
+  local draft_root draft_fd draft_rows draft_candidate point
+  for point in capture rename; do
+    setup_skill_drafts_run
+    mkdir -p "$draft_root/kill-shim"
+    cat > "$draft_root/engine" <<'EOF'
+#!/bin/bash
+input=$(cat)
+case "$input" in
+  "Findings directory to aggregate"*)
+    n=$(cat "$ENGINE_CALLS" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$ENGINE_CALLS"
+    if [ "$n" = 1 ]; then export MOCK_MODE=l2_partial_marker; fi
+    if [ "$n" = 2 ] && [ "${KILL_POINT:-}" = capture ]; then
+      printf '%s' "$input" | "$REAL_MOCK" "$@"
+      kill -9 "$(cat "$AUTODREAM_DIR/locks/run-2020-01-02.lock/pid")"; exit
+    fi ;;
+esac
+printf '%s' "$input" | "$REAL_MOCK" "$@"
+EOF
+    cat > "$draft_root/kill-shim/mv" <<'EOF'
+#!/bin/bash
+for last; do :; done
+case "${KILL_POINT:-} $last" in
+  "rename "*/dreams/2020-01-02.md) [ "$(cat "$ENGINE_CALLS")" != 2 ] || { kill -9 "$PPID"; exit 1; } ;;
+esac
+exec /bin/mv "$@"
+EOF
+    printf '#!/bin/bash\nprintf "called\\n" >> "$AUTODREAM_DIR/helper-calls"\nprintf "skill_drafts: written=0 skipped=0 failed=0 candidates=1\\n"\n' > "$draft_root/helper"
+    chmod +x "$draft_root/kill-shim/mv" "$draft_root/engine"
+    local mock_was="$MOCK"
+    MOCK="$draft_root/engine" REAL_MOCK="$mock_was" ENGINE_CALLS="$draft_root/engine-calls" KILL_POINT="$point" \
+      PATH="$draft_root/kill-shim:$PATH" AUTODREAM_SKILL_DRAFTS_BIN="$draft_root/helper" \
+      MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root" 2>/dev/null
+    assert_eq "$(cat "$draft_root/run.exit") $(cat "$draft_root/engine-calls")" "137 2" "the retry was killed at $point"
+    AUTODREAM_SKILL_DRAFTS_BIN="$draft_root/helper" run_dream "$draft_root"
+    assert_eq "$(cat "$draft_root/run.exit")" 0 "the next trigger succeeds"
+    assert_no_file "$draft_rows" "and publishes no candidates from an attempt that was never delivered"
+    if [ "$point" = capture ]; then assert_no_file "$draft_root/autodream/helper-calls" "nor starts drafts for the earlier attempt's report"
+    else assert_grep "$draft_root/run.out" 'L2 aggregation attempt 1/' "it builds the report again"; fi
+    remove_path "$draft_root"
+  done
+}
+
+test_skill_drafts_unrecorded_status_stays_pending(){
+  local draft_root draft_fd draft_rows draft_candidate
+  [ "$(id -u)" != 0 ] || { echo "  skip - root can write any file"; return 0; }
+  setup_skill_drafts_run
+  cat > "$draft_root/helper" <<'EOF'
+#!/bin/bash
+printf 'called\n' >> "$AUTODREAM_DIR/helper-calls"
+[ -z "${LOCK_STATS:-}" ] || chmod 400 "$AUTODREAM_DIR/findings/$1/run-stats.txt"
+printf 'skill_drafts: written=1 skipped=0 failed=0 candidates=1\n'
+EOF
+  LOCK_STATS=1 AUTODREAM_SKILL_DRAFTS_BIN="$draft_root/helper" MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
+  chmod 600 "$draft_fd/run-stats.txt"
+  assert_nogrep "$draft_fd/run-stats.txt" '^skill_drafts:' "the first status could not be recorded"
+  assert_grep "$draft_root/run.out" 'WARNING: could not record' "and the log says so"
+  cp "$draft_fd/skill-drafts.pending" "$draft_root/pending"
+  AUTODREAM_SKILL_DRAFTS_BIN="$draft_root/helper" run_dream "$draft_root"
+  assert_eq "$(grep -c '^skill_drafts: ' "$draft_fd/run-stats.txt")" 1 "the next trigger records it once"
+  assert_eq "$(wc -l < "$draft_root/autodream/helper-calls" | tr -d ' ')" 2 "after running the helper again"
+  assert_no_file "$draft_fd/skill-drafts.pending" "and then clears the pending file"
+  cp "$draft_root/pending" "$draft_fd/skill-drafts.pending"
+  AUTODREAM_SKILL_DRAFTS_BIN="$draft_root/helper" run_dream "$draft_root"
+  assert_eq "$(grep -c '^skill_drafts: ' "$draft_fd/run-stats.txt")" 1 "a run killed between the record and the clear adds no second line"
+  assert_no_file "$draft_fd/skill-drafts.pending" "and clears the pending file too"
+  remove_path "$draft_root"
+}
+
+test_skill_drafts_old_report_is_not_resumed(){
+  local draft_root draft_fd draft_rows draft_candidate
+  setup_skill_drafts_run
+  printf '%s\n' "$draft_candidate" > "$draft_rows"
+  printf 'sessions_triaged: 1\n' > "$draft_fd/run-stats.txt"
+  mk_report "$draft_root/dreams/$DATE.md"
+  run_dream "$draft_root"
+  assert_eq "$(cat "$draft_fd/run-stats.txt")" "sessions_triaged: 1" "a report from before this state existed starts no drafts"
+  remove_path "$draft_root"
+}
+
+test_skill_drafts_stopped_runs_record_no_report(){
+  local draft_root draft_fd draft_rows draft_candidate
+  setup_skill_drafts_run
+  mv "$draft_root/autodream" "$draft_root/auto:dream"
+  fake_sandbox "$draft_root"
+  TEST_AUTODREAM_DIR="$draft_root/auto:dream" PATH="$draft_root/shim-sb:$PATH" AUTODREAM_L1_CONFINE=1 \
+    L1_CONFINE_TOOL=sandbox-exec run_dream "$draft_root"
+  assert_grep "$draft_root/auto:dream/findings/$DATE/run-stats.txt" '^skill_drafts: no report$' "a fatal exit before L2 records no report"
+  remove_path "$draft_root"
+
+  setup_skill_drafts_run
+  TEST_CURL_SHIMMED=1 PATH="$(shim_curl "$draft_root" 000):$PATH" AUTODREAM_NETCHECK=1 AUTODREAM_NETCHECK_CAP=0 run_dream "$draft_root"
+  assert_grep "$draft_fd/run-stats.txt" '^skill_drafts: no report$' "a deferral before L2 records no report"
+  remove_path "$draft_root"
+
+  setup_skill_drafts_run
+  remove_path "$draft_root/projects/proj-a/s1.jsonl"
+  mk_report "$draft_root/dreams/$DATE.md"
+  mkdir "$draft_root/dreams/$DATE.md.tmp"
+  AUTODREAM_FORCE=1 run_dream "$draft_root"
+  assert_eq "$(cat "$draft_root/run.exit")" 1 "the empty-night rebuild failed to publish"
+  assert_eq "$(grep '^skill_drafts: ' "$draft_fd/run-stats.txt")" "skill_drafts: no report" "a fatal exit after the stats were rewritten records it once"
+  cp "$draft_fd/run-stats.txt" "$draft_root/before-stats"
+  AUTODREAM_FORCE=1 AUTODREAM_PREFLIGHT_FORCE_MISSING=jq run_dream "$draft_root"
+  cmp -s "$draft_root/before-stats" "$draft_fd/run-stats.txt" && ok "a fatal exit before that leaves the earlier stats as they were" || no "a fatal exit before that changed the earlier stats"
+  remove_path "$draft_root"
+}
+
+test_skill_drafts_stale_operator_notes_are_cleared(){
+  local draft_root draft_fd draft_rows draft_candidate mode
+  for mode in failing partial missing; do
+    setup_skill_drafts_run
+    printf 'stale notes\n' > "$draft_fd/operator-notes.md"
+    case "$mode" in
+      failing) printf '#!/bin/bash\nexit 1\n' > "$draft_root/vault" ;;
+      partial) printf '#!/bin/bash\n[ "$1" = collect ] || exit 0\nprintf "# Operator notes\\n" > "$2/operator-notes.md"\nexit 1\n' > "$draft_root/vault" ;;
+    esac
+    [ ! -e "$draft_root/vault" ] || chmod +x "$draft_root/vault"
+    AUTODREAM_VAULT_BIN="$draft_root/vault" MOCK_SKILL_BLOCK=trailer MOCK_SKILL_LINES="$draft_candidate" run_dream "$draft_root"
+    assert_eq "$(cat "$draft_root/run.exit")" 0 "a $mode note collector does not stop the report"
+    assert_no_file "$draft_fd/operator-notes.md" "a $mode note collector leaves no operator notes behind"
+    assert_grep "$draft_fd/run-stats.txt" '^skill_drafts: unmeasured$' "and drafting is unmeasured"
+    remove_path "$draft_root"
+  done
+}
+
 test_l1_deferred_ideas_require_explicit_deferral(){
   echo "# triage prompt: deferred ideas require explicit user evidence"
   local prompt="$REPO/prompts/SESSION_TRIAGE.md"
@@ -8361,6 +8535,12 @@ _run test_skill_drafts_complete_delivery
 _run test_skill_drafts_run_after_report_delivery
 _run test_skill_drafts_unconfined_counts_reach_run_stats
 _run test_skill_drafts_l1_cannot_widen_worklist
+_run test_skill_drafts_killed_run_resumes
+_run test_skill_drafts_resume_needs_the_delivered_attempt
+_run test_skill_drafts_unrecorded_status_stays_pending
+_run test_skill_drafts_old_report_is_not_resumed
+_run test_skill_drafts_stopped_runs_record_no_report
+_run test_skill_drafts_stale_operator_notes_are_cleared
 _run test_l1_deferred_ideas_require_explicit_deferral
 _run test_l1_tool_loop_exempts_a_bounded_repl_poll
 _run test_chunking_leaves_a_transcript_that_fits_alone
