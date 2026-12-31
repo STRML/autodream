@@ -21,6 +21,161 @@ TIMEOUT_S=$((10#$TIMEOUT_S)); MAX_BYTES=$((10#$MAX_BYTES)); KILL_GRACE=$((10#$KI
 [ "$KILL_GRACE" -gt 0 ] || KILL_GRACE=5
 FILE_LIMIT_KB=$((MAX_BYTES * 4 / 1024 + 1))
 
+DISCLAIM_PY='
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+SETEXEC = 0x40
+def c_strings(items):
+    return (ctypes.c_char_p * (len(items) + 1))(*items)
+def check(rc):
+    if rc:
+        raise OSError(rc, os.strerror(rc))
+argv = c_strings([os.fsencode(a) for a in sys.argv[1:]])
+env = c_strings([k + b"=" + v for k, v in os.environb.items()])
+attr = ctypes.c_void_p()
+check(libc.posix_spawnattr_init(ctypes.byref(attr)))
+check(libc.posix_spawnattr_setflags(ctypes.byref(attr), ctypes.c_short(SETEXEC)))
+check(libc.responsibility_spawnattrs_setdisclaim(ctypes.byref(attr), 1))
+check(libc.posix_spawnp(None, argv[0], None, ctypes.byref(attr), argv, env))
+'
+
+SUPERVISE_PY='
+import ctypes, os, signal, sys, time
+libc = ctypes.CDLL(None, use_errno=True)
+ME = os.getpid()
+DARWIN = sys.platform == "darwin"
+SUBREAPER = 36
+CS_OPS_STATUS, CS_PLATFORM_BINARY = 0, 0x4000000
+APPLE_PYTHON = 3
+TICK = 0.02
+SETTLE = 0.2
+statuses = {}
+stopping = []
+
+def reap():
+    while True:
+        try:
+            pid, status = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return False
+        if pid == 0:
+            return True
+        if pid == child:
+            statuses[pid] = status
+
+def darwin_family():
+    responsible = libc.responsibility_get_pid_responsible_for_pid
+    if responsible(ME) != ME:
+        raise OSError("this process is not responsible for its descendants")
+    size = libc.proc_listallpids(None, 0) + 1024
+    pids = (ctypes.c_int * size)()
+    count = libc.proc_listallpids(pids, ctypes.sizeof(pids))
+    if not 0 < count < size:
+        raise OSError("the process list could not be read")
+    return {p for p in pids[:count] if responsible(p) == ME} - {ME}
+
+def linux_family():
+    parents = {}
+    for name in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open("/proc/" + name + "/stat", "rb") as f:
+                parents[int(name)] = int(f.read().rpartition(b")")[2].split()[1])
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    if ME not in parents:
+        raise OSError("/proc does not list this process")
+    family, found = set(), {ME}
+    while found:
+        family |= found
+        found = {p for p, parent in parents.items() if parent in family} - family
+    return family - {ME}
+
+def descendants():
+    has_children = reap()
+    if DARWIN:
+        return (darwin_family() or darwin_family()) - inherited
+    if not has_children:
+        return set()
+    family = linux_family()
+    if not family:
+        raise OSError("/proc does not list a running child")
+    return family
+
+def gone_within(seconds, sig=None):
+    deadline = time.monotonic() + seconds
+    signalled = set()
+    while True:
+        alive = descendants()
+        if not alive:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        for pid in alive - signalled if sig else ():
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        signalled |= alive
+        time.sleep(TICK)
+
+def stop_leftovers(grace, timed_out):
+    if not timed_out and gone_within(SETTLE):
+        return ""
+    if gone_within(grace, signal.SIGTERM) or gone_within(grace, signal.SIGKILL):
+        return "stopped"
+    return "alive"
+
+child = None
+if not DARWIN and libc.prctl(SUBREAPER, 1, 0, 0, 0):
+    raise OSError(ctypes.get_errno(), "PR_SET_CHILD_SUBREAPER")
+inherited = darwin_family() if DARWIN else linux_family()
+if len(sys.argv) == 1:
+    flags = ctypes.c_uint32()
+    if DARWIN and libc.csops(ME, CS_OPS_STATUS, ctypes.byref(flags), ctypes.sizeof(flags)):
+        raise OSError(ctypes.get_errno(), "csops")
+    sys.exit(APPLE_PYTHON if flags.value & CS_PLATFORM_BINARY else 0)
+
+left_flag, timeout_flag, grace = sys.argv[1], sys.argv[2], int(sys.argv[3])
+signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
+child = os.posix_spawnp(sys.argv[4], sys.argv[4:], os.environ, setsigdef=[signal.SIGPIPE, signal.SIGXFSZ])
+while not stopping and child not in statuses:
+    reap()
+    time.sleep(TICK)
+timed_out = child not in statuses
+try:
+    verdict = stop_leftovers(grace, timed_out)
+except OSError as e:
+    print("report-scripts:", e, file=sys.stderr)
+    verdict = "unknown"
+    if child not in statuses:
+        os.kill(child, signal.SIGKILL)
+        time.sleep(SETTLE)
+reap()
+with open(left_flag, "w") as f:
+    f.write(verdict)
+if not timed_out:
+    open(timeout_flag, "w").close()
+status = statuses.get(child, signal.SIGKILL)
+os._exit(128 + os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status))
+'
+
+supervise() {
+  if [ "$(uname -s)" = Darwin ]; then
+    exec python3 -I -S -c "$DISCLAIM_PY" python3 -I -S -c "$SUPERVISE_PY" "$@"
+  fi
+  exec python3 -I -S -c "$SUPERVISE_PY" "$@"
+}
+
+can_supervise() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  ( supervise ) >/dev/null 2>&1 </dev/null
+  case $? in
+    0) return 0 ;;
+    3) echo "report-scripts: python3 is Apple's own build, so a leftover child that clears its environment and is not an Apple binary can go unseen" >&2 ;;
+    *) return 1 ;;
+  esac
+}
+
 utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 expand_path() {
@@ -75,9 +230,9 @@ reap_marked() {
   case "$rc" in
     1) return 0 ;;
     0) ;;
-    *) printf 'unknown\n' > "$leftflag"; return 0 ;;
+    *) [ "$SUPERVISED" = yes ] || printf 'unknown\n' >> "$leftflag"; return 0 ;;
   esac
-  printf 'stopped\n' > "$leftflag"
+  printf 'stopped\n' >> "$leftflag"
   kill_marked TERM "$tok" $pids
   while [ "$i" -lt "$limit" ]; do
     marked_pids "$tok" > /dev/null || return 0
@@ -86,27 +241,35 @@ reap_marked() {
   pids=$(marked_pids "$tok")
   kill_marked KILL "$tok" $pids
   sleep 0.2
-  if marked_pids "$tok" > /dev/null; then printf 'alive\n' > "$leftflag"; fi
+  if marked_pids "$tok" > /dev/null; then printf 'alive\n' >> "$leftflag"; fi
 }
 
 leftover_reason() {
   local rc="$1" leftflag="$2"
   case "$(cat "$leftflag" 2>/dev/null)" in
-    alive) printf 'FAILED: left a background process running after exit %s and it could not be stopped' "$rc" ;;
-    unknown) printf 'FAILED: could not check whether the command left a process running after exit %s (ps failed)' "$rc" ;;
+    *alive*) printf 'FAILED: left a background process running after exit %s and it could not be stopped' "$rc" ;;
+    *unknown*) printf 'FAILED: could not check whether the command left a process running after exit %s (the process check failed)' "$rc" ;;
     *) printf 'FAILED: left a background process running after exit %s; it was stopped' "$rc" ;;
   esac
 }
 
 run_bounded() {
-  local secs="$1" flag="$2" leftflag="$3" tok="$4" pid wd rc; shift 4
-  env "AUTODREAM_REPORT_RUN=$tok" "$@" & pid=$!
-  ( trap 'kill "${sp:-}" 2>/dev/null; exit 0' TERM
-    sleep "$secs" & sp=$!; wait "$sp" || exit 0
-    tree=$(tree_pids "$pid")
+  local secs="$1" flag="$2" leftflag="$3" tok="$4" kill_after="$KILL_GRACE" pid wd rc; shift 4
+  if [ "$SUPERVISED" = yes ]; then
+    kill_after=$((KILL_GRACE * 3))
+    printf 'unknown\n' > "$leftflag"
+    supervise "$leftflag" "$flag" "$KILL_GRACE" env "AUTODREAM_REPORT_RUN=$tok" "$@" & pid=$!
+  else
+    env "AUTODREAM_REPORT_RUN=$tok" "$@" & pid=$!
+  fi
+  ( sp=""; ended=""
+    trap 'ended=1; if [ -n "$sp" ]; then kill "$sp" 2>/dev/null; exit 0; fi' TERM
+    nap() { sp=""; sleep "$1" & sp=$!; [ -z "$ended" ] || kill "$sp"; wait "$sp"; }
+    nap "$secs" || exit 0
+    tree="$pid"; [ "$SUPERVISED" = yes ] || tree=$(tree_pids "$pid")
     printf '%s\n' "$tree" > "$flag"
     for p in $tree; do kill -s TERM "$p" 2>/dev/null || true; done
-    sleep "$KILL_GRACE" & sp=$!; wait "$sp" || exit 0
+    nap "$kill_after" || exit 0
     for p in $tree; do kill -s KILL "$p" 2>/dev/null || true; done ) >/dev/null 2>&1 & wd=$!
   wait "$pid"; rc=$?
   kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
@@ -167,6 +330,9 @@ collect() {
   local state; state=$(sed -n 1p "$snapfile" 2>/dev/null)
 
   if [ "$state" = "#present" ]; then
+    SUPERVISED=no
+    if can_supervise; then SUPERVISED=yes
+    else echo "report-scripts: no kernel process tracking here, so a leftover child that clears its environment can go unseen" >&2; fi
     while IFS=$'\t' read -r want line || [ -n "$line" ]; do
       case "$want" in '#'*) continue ;; esac
       lineno=$((lineno + 1))
