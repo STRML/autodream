@@ -29,6 +29,9 @@ if [ -f "$_config" ]; then
   eval "$_environment"
   set -u
 fi
+if [ "$#" -eq 0 ]; then
+  set -- open
+fi
 if [ "${1:-}" = open ] && [ -z "$_web_port_was_set" ] && [ -f "$AUTODREAM_DIR/web-port" ]; then
   IFS= read -r AUTODREAM_WEB_PORT < "$AUTODREAM_DIR/web-port" || true
   export AUTODREAM_WEB_PORT

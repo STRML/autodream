@@ -150,6 +150,9 @@ link "$REPO_DIR/bin/threads.sh"                "$TARGET/threads.sh"
 link "$REPO_DIR/bin/threads-status.jq"           "$TARGET/threads-status.jq"
 link "$REPO_DIR/bin/threads-render.py"          "$TARGET/threads-render.py"
 link "$REPO_DIR/bin/autodream-web"            "$TARGET/autodream-web"
+if [ -d "$HOME/.local/bin" ]; then
+  link "$TARGET/autodream-web"                "$HOME/.local/bin/autodream-web"
+fi
 link "$REPO_DIR/bin/autodream-web.py"         "$TARGET/autodream-web.py"
 link "$REPO_DIR/bin/autodream_web_data.py"    "$TARGET/autodream_web_data.py"
 link "$REPO_DIR/web"                          "$TARGET/web"
