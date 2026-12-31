@@ -19,6 +19,7 @@ Config (env; run.sh sources ~/.claude/autodream/config with `set -a` first):
   X_MAX_UNREAD        most unread bookmarks to show one report       default 40
   X_MAX_TEXT          per-post character cap in the report input     default 800
   X_QUERYID_TTL       seconds to reuse a scraped queryId             default 86400
+  X_QUERYID_BUDGET    seconds the queryId walk may take in total     default 300
   AUTODREAM_X_FETCH   graphql or browser                             default graphql
   X_BROWSER_PROFILE   agent-browser profile directory                default $AUTODREAM_DIR/x-browser-profile
   X_BROWSER_BIN       agent-browser binary                           default agent-browser (on PATH)
@@ -72,6 +73,15 @@ fi
 MAX_UNREAD="${X_MAX_UNREAD:-40}"
 MAX_TEXT="${X_MAX_TEXT:-800}"
 QUERYID_TTL="${X_QUERYID_TTL:-86400}"
+QUERYID_BUDGET="${X_QUERYID_BUDGET:-300}"
+case "$QUERYID_BUDGET" in
+  ''|*[!0-9]*) QUERYID_BUDGET=0 ;;
+  *) if [ "${#QUERYID_BUDGET}" -gt 9 ]; then QUERYID_BUDGET=0; else QUERYID_BUDGET=$((10#$QUERYID_BUDGET)); fi ;;
+esac
+if [ "$QUERYID_BUDGET" -lt 1 ]; then
+  echo "x-bookmarks: X_QUERYID_BUDGET=${X_QUERYID_BUDGET:-} is not a positive number; using 300" >&2
+  QUERYID_BUDGET=300
+fi
 
 X_FETCH_MODE="${AUTODREAM_X_FETCH:-graphql}"
 case "$X_FETCH_MODE" in
@@ -140,7 +150,55 @@ warn_perms() {
   esac
 }
 
-curl_x() { curl -sS --max-time 30 -A "$UA" "$@"; }
+curl_x() { local max="$1"; shift; curl -sS --max-time "$max" -A "$UA" "$@"; }
+
+clock_read() {
+  case "$1" in
+    perl) perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%.0f\n", clock_gettime(CLOCK_MONOTONIC)*1000' 2>/dev/null ;;
+    python3) python3 -c 'import time; print(int(time.monotonic()*1000))' 2>/dev/null ;;
+    date) local s; s=$(date +%s) || return 1; case "$s" in ''|*[!0-9]*) return 1 ;; esac; printf '%s000\n' "$s" ;;
+    *) return 1 ;;
+  esac
+}
+
+clock_select() {
+  local kind val
+  for kind in perl python3 date; do
+    case "$kind" in
+      perl) command -v perl >/dev/null 2>&1 || continue ;;
+      python3) command -v python3 >/dev/null 2>&1 || continue ;;
+    esac
+    val=$(clock_read "$kind") || continue
+    case "$val" in ''|*[!0-9]*) continue ;; esac
+    printf '%s %s\n' "$kind" "$val"
+    return 0
+  done
+  return 1
+}
+
+now_ms() {
+  [ -n "${CLOCK_KIND:-}" ] || return 1
+  clock_read "$CLOCK_KIND"
+}
+
+budget_left_ms() {
+  local now; now=$(now_ms) || return 1
+  case "$now" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s' "$(( QUERYID_BUDGET * 1000 - (now - $1) ))"
+}
+
+budget_left_positive() {
+  local left
+  left=$(budget_left_ms "$1") || return 1
+  [ "$left" -gt 0 ] || return 1
+  printf '%s' "$left"
+}
+
+ms_to_secs() {
+  local ms="$1"
+  [ "$ms" -le 30000 ] || ms=30000
+  printf '%d.%03d' $(( ms / 1000 )) $(( ms % 1000 ))
+}
 
 COOKIE_CFG="$TMP/curl-cookie.cfg"
 API_CFG="$TMP/curl-api.cfg"
@@ -191,14 +249,19 @@ bookmarks_chunk_ids() {
 chunk_map_value() { grep -oE "(^|[^0-9])$2:\"$3\"" "$1" 2>/dev/null | sed -E 's/^[^"]*"//; s/"$//'; }
 
 bookmarks_chunk_urls() {
-  local html="$1" pairs="$TMP/chunk-pairs" id name hash sfx
+  local html="$1" start_ms="$2" pairs="$TMP/chunk-pairs" id name hash sfx ids
+  budget_left_positive "$start_ms" >/dev/null || return 1
+  ids=$(bookmarks_chunk_ids "$html")
+  budget_left_positive "$start_ms" >/dev/null || return 1
   : > "$pairs"
-  for id in $(bookmarks_chunk_ids "$html"); do
+  for id in $ids; do
+    budget_left_positive "$start_ms" >/dev/null || return 1
     name=$(chunk_map_value "$html" "$id" "$BOOKMARKS_CHUNK_NAME" | head -1)
     hash=$(chunk_map_value "$html" "$id" '[a-f0-9]{7,64}' | tail -1)
     [ -n "$name" ] && [ -n "$hash" ] && printf '%s %s\n' "$name" "$hash" >> "$pairs"
   done
   for sfx in a "" b c d e f 0 1 2 3 4 5 6 7 8 9; do
+    budget_left_positive "$start_ms" >/dev/null || return 1
     while read -r name hash; do
       printf 'https://abs.twimg.com/responsive-web/client-web/%s.%s%s.js\n' "$name" "$hash" "$sfx"
     done < "$pairs"
@@ -212,8 +275,18 @@ login_redirect() {
 
 detect_query_id() {
   local html="$TMP/bookmarks.html" w code location
-  w=$(curl_x --config "$COOKIE_CFG" -o "$html" -w '%{http_code} %{redirect_url}' "https://x.com/i/bookmarks" 2>/dev/null) \
-    || { fail "could not load x.com/i/bookmarks (the download did not finish)"; return 1; }
+  local start_ms left_ms clock_sel
+  local budget_msg="the queryId walk ran past its ${QUERYID_BUDGET}s wall-clock budget before it finished (raise X_QUERYID_BUDGET; see docs/adr/0019-x-bookmarks.md)"
+  if ! clock_sel=$(clock_select); then fail "$budget_msg"; return 1; fi
+  CLOCK_KIND=${clock_sel%% *}
+  start_ms=${clock_sel#* }
+  left_ms=$(( QUERYID_BUDGET * 1000 ))
+  if ! w=$(curl_x "$(ms_to_secs "$left_ms")" --config "$COOKIE_CFG" -o "$html" -w '%{http_code} %{redirect_url}' "https://x.com/i/bookmarks" 2>/dev/null); then
+    if ! budget_left_positive "$start_ms" >/dev/null; then fail "$budget_msg"
+    else fail "could not load x.com/i/bookmarks (the download did not finish)"; fi
+    return 1
+  fi
+  if ! budget_left_positive "$start_ms" >/dev/null; then fail "$budget_msg"; return 1; fi
   code=${w%% *}
   case "$w" in *" "*) location=${w#* } ;; *) location="" ;; esac
   if login_redirect "$location"; then
@@ -228,24 +301,37 @@ detect_query_id() {
 
   local PAGE_URL_CAP=8
   local cands="$TMP/cands"; : > "$cands"
+  if ! budget_left_positive "$start_ms" >/dev/null; then fail "$budget_msg"; return 1; fi
   grep -oE 'https://abs\.twimg\.com/responsive-web/client-web/[A-Za-z0-9._~-]+\.js' "$html" 2>/dev/null \
     | grep -E 'main\.|bundle\.Bookmarks' | awk '!seen[$0]++' | head -n "$PAGE_URL_CAP" >> "$cands"
-  bookmarks_chunk_urls "$html" >> "$cands"
+  if ! bookmarks_chunk_urls "$html" "$start_ms" >> "$cands"; then fail "$budget_msg"; return 1; fi
+  if ! budget_left_positive "$start_ms" >/dev/null; then fail "$budget_msg"; return 1; fi
 
   local url qid status tried=0 unanswered=0
   while IFS= read -r url; do
     [ -n "$url" ] || continue
+    if ! left_ms=$(budget_left_positive "$start_ms"); then fail "$budget_msg"; return 1; fi
     tried=$(( tried + 1 ))
-    status=$(curl_x -H 'referer: https://x.com/' -o "$TMP/chunk.js" -w '%{http_code}' "$url" 2>/dev/null) || status=none
+    status=$(curl_x "$(ms_to_secs "$left_ms")" -H 'referer: https://x.com/' -o "$TMP/chunk.js" -w '%{http_code}' "$url" 2>/dev/null) || status=none
+    if [ "$status" = none ]; then
+      if ! budget_left_positive "$start_ms" >/dev/null; then fail "$budget_msg"; return 1; fi
+      unanswered=$(( unanswered + 1 ))
+      [ "$unanswered" -lt 3 ] || break
+      continue
+    fi
     case "$status" in
       200) qid=$(extract_qid "$TMP/chunk.js")
-           if [ -n "$qid" ]; then printf '%s' "$qid"; return 0; fi ;;
+           if [ -n "$qid" ]; then
+             if ! budget_left_positive "$start_ms" >/dev/null; then fail "$budget_msg"; return 1; fi
+             printf '%s' "$qid"; return 0
+           fi ;;
       404) : ;;
       *)   unanswered=$(( unanswered + 1 ))
            [ "$unanswered" -lt 3 ] || break ;;
     esac
   done < <(awk '!seen[$0]++' "$cands")
 
+  if ! budget_left_positive "$start_ms" >/dev/null; then fail "$budget_msg"; return 1; fi
   if [ "$unanswered" -gt 0 ]; then
     fail "$unanswered of X's JS bundles did not download (an HTTP error or the network), so a layout change cannot be told from a CDN failure"
     return 1
@@ -285,7 +371,7 @@ fetch_page() {
     vars='{"count":20,"includePromotedContent":false}'
   fi
   local code
-  code=$(curl_x --get "$GRAPHQL_BASE/$qid/Bookmarks" \
+  code=$(curl_x 30 --get "$GRAPHQL_BASE/$qid/Bookmarks" \
     --data-urlencode "variables=$vars" \
     --data-urlencode "features=$FEATURES" \
     --data-urlencode "fieldToggles=$FIELD_TOGGLES" \

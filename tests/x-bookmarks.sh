@@ -317,25 +317,45 @@ make_walk_shim(){ # $1=bindir
   mkdir -p "$1"
   cat > "$1/curl" <<'SH'
 #!/bin/bash
-out=""; prev=""; url=""
+out=""; prev=""; url=""; max=""
 for a in "$@"; do
   [ "$prev" = "-o" ] && out="$a"
+  [ "$prev" = "--max-time" ] && max="$a"
   case "$a" in https://*) url="$a" ;; esac
   prev="$a"
 done
 printf '%s\n' "$url" >> "$MOCK_LOG"
+[ -n "${MOCK_MAXTIME_LOG:-}" ] && printf '%s %s\n' "$max" "$url" >> "$MOCK_MAXTIME_LOG"
 case "$url" in
-  https://x.com/i/bookmarks) cat "$MOCK_HTML" > "$out"; printf '%s' "${MOCK_PAGE_W:-200}"; exit "${MOCK_PAGE_EXIT:-0}" ;;
+  https://x.com/i/bookmarks) [ -z "${MOCK_PAGE_DELAY:-}" ] || /bin/sleep "$MOCK_PAGE_DELAY"
+    cat "$MOCK_HTML" > "$out"; printf '%s' "${MOCK_PAGE_W:-200}"; exit "${MOCK_PAGE_EXIT:-0}" ;;
   "$MOCK_CHUNK_URL")
+    [ -z "${MOCK_CHUNK_DELAY:-}" ] || /bin/sleep "$MOCK_CHUNK_DELAY"
     if [ -n "${MOCK_CHUNK_BODY:-}" ]; then cat "$MOCK_CHUNK_BODY" > "$out"
     else printf 'a:1,queryId:"WALKEDQID",operationName:"Bookmarks",b:2' > "$out"; fi
     printf '200' ;;
-  https://abs.twimg.com/*) [ -z "${MOCK_CHUNK_NETFAIL:-}" ] || exit 7; printf 'not found' > "$out"; printf '%s' "${MOCK_CHUNK_CODE:-404}" ;;
+  https://abs.twimg.com/*) [ -z "${MOCK_CHUNK_NETFAIL:-}" ] || exit 7
+    [ -z "${MOCK_CHUNK_DELAY:-}" ] || /bin/sleep "$MOCK_CHUNK_DELAY"
+    [ -z "${MOCK_CHUNK_EXIT:-}" ] || exit "$MOCK_CHUNK_EXIT"
+    printf 'not found' > "$out"; printf '%s' "${MOCK_CHUNK_CODE:-404}" ;;
   *) printf 'not found' > "$out"; printf '404' ;;
 esac
 exit 0
 SH
   chmod +x "$1/curl"
+}
+
+make_clock_fail_shim(){ # $1=bindir, $2=count file, $3=failing call
+  cat > "$1/perl" <<SH
+#!/bin/bash
+n=\$(cat "\$MOCK_PERL_COUNT" 2>/dev/null || echo 0)
+n=\$(( n + 1 ))
+printf '%s\n' "\$n" > "\$MOCK_PERL_COUNT"
+if [ "\$n" -eq $3 ]; then exit 1; fi
+exec /usr/bin/perl "\$@"
+SH
+  chmod +x "$1/perl"
+  printf '0\n' > "$2"
 }
 
 test_walk_reaches_every_suffix_variant(){
@@ -473,6 +493,228 @@ test_the_walk_is_bounded_when_the_cdn_stalls(){
     run_bm "$root" collect "$root/findings2"
   assert_eq "$(grep -c 'abs.twimg.com' "$root/requests.log")" "51" "a walk of misses tries all 17 suffixes of all three Bookmarks chunks"
   assert_eq "$(cat "$root/findings2/x-bookmarks-queryid.txt")" "layout_changed" "and every bundle answering is a layout change"
+  rm -rf "$root"
+}
+
+test_the_walk_stops_at_its_wall_clock_budget(){
+  echo "# regression: slow 404s across many chunks stop at X_QUERYID_BUDGET, as failed, not layout_changed (#279)"
+  local root; root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  live_chunk_map_page > "$root/page.html"
+  : > "$root/requests.log"
+  : > "$root/maxtime.log"
+  X_QUERYID_BUDGET=2 MOCK_CHUNK_DELAY=1 MOCK_MAXTIME_LOG="$root/maxtime.log" \
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings"
+  assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "failed" "the walk is recorded as failed, not as a layout change"
+  assert_grep "$root/findings/x-bookmarks.md" "budget" "the report names the wall-clock budget"
+  assert_nogrep "$root/findings/x-bookmarks.md" "X changed its page layout" "and never calls it a layout change"
+  local fetched; fetched=$(grep -c 'abs.twimg.com' "$root/requests.log")
+  [ "$fetched" -ge 2 ] && [ "$fetched" -le 3 ] && ok "the walk stops when the budget runs out ($fetched of 51 candidates fetched)" \
+    || no "the walk fetched $fetched candidates instead of stopping at the budget"
+  local over; over=$(awk 'NR > 1 && ($1 <= 0 || $1 > 2)' "$root/maxtime.log" | wc -l | tr -d ' ')
+  assert_eq "$over" "0" "each chunk request is capped at the budget remaining, not the 30s default"
+  local first second
+  first=$(awk 'NR == 2 {print $1}' "$root/maxtime.log")
+  second=$(awk 'NR == 3 {print $1}' "$root/maxtime.log")
+  awk -v a="$first" -v b="$second" 'BEGIN { exit !(b < a && b <= 1.05) }' \
+    && ok "the second chunk request gets a smaller timeout ($first -> $second)" \
+    || no "the second chunk request did not shrink its timeout ($first -> $second)"
+  assert_eq "$(awk 'NR == 1 {print $1}' "$root/maxtime.log")" "2.000" "the page request is capped at the budget too"
+  rm -rf "$root"
+}
+
+test_the_walk_checks_the_budget_before_terminal_outcomes(){
+  echo "# regression: a walk past its budget fails as failed, never layout_changed or fresh, even on the last response (#279)"
+  local root; root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  printf '"https://abs.twimg.com/responsive-web/client-web/main.11111111.js"\n' > "$root/page.html"
+  : > "$root/requests.log"
+  : > "$root/maxtime.log"
+  X_QUERYID_BUDGET=2 MOCK_PAGE_DELAY=1.2 MOCK_CHUNK_DELAY=1.0 MOCK_MAXTIME_LOG="$root/maxtime.log" \
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings"
+  assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "failed" "a late final 404 is failed, not layout_changed"
+  assert_grep "$root/findings/x-bookmarks.md" "budget" "the report names the budget"
+  assert_nogrep "$root/findings/x-bookmarks.md" "X changed its page layout" "and not a layout change"
+  local chunk_max; chunk_max=$(awk 'NR == 2 {print $1}' "$root/maxtime.log")
+  awk -v t="$chunk_max" 'BEGIN { exit !(t > 0 && t < 1) }' \
+    && ok "the chunk request gets the sub-second remaining budget ($chunk_max)" \
+    || no "the chunk request got $chunk_max instead of the remaining budget"
+  rm -rf "$root"
+  root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  printf '"https://abs.twimg.com/responsive-web/client-web/main.11111111.js"\n' > "$root/page.html"
+  : > "$root/requests.log"
+  : > "$root/maxtime.log"
+  X_QUERYID_BUDGET=2 MOCK_PAGE_DELAY=1.2 MOCK_CHUNK_DELAY=1.0 MOCK_MAXTIME_LOG="$root/maxtime.log" \
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" \
+  MOCK_CHUNK_URL="https://abs.twimg.com/responsive-web/client-web/main.11111111.js" \
+    run_bm "$root" collect "$root/findings"
+  assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "failed" "a late valid queryId is failed, not fresh"
+  assert_grep "$root/findings/x-bookmarks.md" "budget" "the report names the budget"
+  [ ! -s "$root/state/query-id" ] && ok "the late queryId is not cached" || no "the late queryId was cached"
+  chunk_max=$(awk 'NR == 2 {print $1}' "$root/maxtime.log")
+  awk -v t="$chunk_max" 'BEGIN { exit !(t > 0 && t < 1) }' \
+    && ok "the chunk request gets the sub-second remaining budget ($chunk_max)" \
+    || no "the chunk request got $chunk_max instead of the remaining budget"
+  rm -rf "$root"
+}
+
+test_a_curl_timeout_on_the_sole_candidate_is_a_budget_failure(){
+  echo "# regression: a curl timeout (exit 28) that spends the budget fails as failed with the budget message (#279)"
+  local root; root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  printf '{7:"bundle.Bookmarks"}{7:"0123456789abcdef"}\n' > "$root/page.html"
+  : > "$root/requests.log"
+  X_QUERYID_BUDGET=2 MOCK_CHUNK_DELAY=2 MOCK_CHUNK_EXIT=28 \
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings"
+  assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "failed" "the timeout is recorded as failed"
+  assert_grep "$root/findings/x-bookmarks.md" "budget" "the report names the budget"
+  assert_nogrep "$root/findings/x-bookmarks.md" "did not download" "and not as a CDN failure"
+  assert_eq "$(grep -c 'abs.twimg.com' "$root/requests.log")" "1" "the sole candidate was tried once"
+  rm -rf "$root"
+}
+
+test_the_map_expansion_respects_the_budget(){
+  echo "# regression: a page with many Bookmarks chunks cannot spend the whole budget in map expansion (#279)"
+  local root; root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  {
+    printf '{'
+    local i=1
+    while [ "$i" -le 2000 ]; do printf '%s:"bundle.Bookmarks~x%s",' "$((10000 + i))" "$i"; i=$(( i + 1 )); done
+    printf '}{'
+    i=1
+    while [ "$i" -le 2000 ]; do printf '%s:"%016x",' "$((10000 + i))" "$i"; i=$(( i + 1 )); done
+    printf '}\n'
+  } > "$root/page.html"
+  : > "$root/requests.log"
+  local t0=$SECONDS
+  X_QUERYID_BUDGET=1 MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings"
+  local elapsed=$(( SECONDS - t0 ))
+  assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "failed" "the walk is recorded as failed"
+  assert_grep "$root/findings/x-bookmarks.md" "budget" "the report names the budget"
+  assert_nogrep "$root/findings/x-bookmarks.md" "X changed its page layout" "and not a layout change"
+  assert_eq "$(grep -c 'abs.twimg.com' "$root/requests.log")" "0" "no chunk is fetched after the map expansion runs out of budget"
+  [ "$elapsed" -lt 4 ] && ok "the map expansion stops at the budget (${elapsed}s)" || no "the map expansion ran for ${elapsed}s on a 1s budget"
+  rm -rf "$root"
+}
+
+test_a_first_read_clock_failure_does_not_mix_clocks(){
+  echo "# regression: a first clock read failure falls back once and keeps that clock, never mixing origins (#279)"
+  local root
+  run_case(){
+    local label="$1" chunk_url="$2" chunk_delay="$3" no_python="$4" expect_cache="$5" le="$6"
+    root=$(setup)
+    rm -f "$root/state/query-id"
+    make_walk_shim "$root/bin"
+    make_clock_fail_shim "$root/bin" "$root/perl-count" 1
+    if [ -n "$no_python" ]; then
+      printf '#!/bin/bash\nexit 127\n' > "$root/bin/python3"
+      chmod +x "$root/bin/python3"
+    fi
+    printf '"https://abs.twimg.com/responsive-web/client-web/main.11111111.js"\n' > "$root/page.html"
+    : > "$root/requests.log"
+    : > "$root/maxtime.log"
+    X_QUERYID_BUDGET=1 MOCK_PAGE_DELAY=0.3 MOCK_CHUNK_DELAY="$chunk_delay" MOCK_MAXTIME_LOG="$root/maxtime.log" \
+    MOCK_PERL_COUNT="$root/perl-count" \
+    MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_URL="$chunk_url" \
+      run_bm "$root" collect "$root/findings"
+    assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "failed" "$label"
+    assert_grep "$root/findings/x-bookmarks.md" "budget" "the report names the budget"
+    if [ "$expect_cache" = cache ]; then
+      [ ! -s "$root/state/query-id" ] && ok "the late queryId is not cached" || no "the late queryId was cached"
+    else
+      assert_nogrep "$root/findings/x-bookmarks.md" "X changed its page layout" "and not a layout change"
+    fi
+    local chunk_max; chunk_max=$(awk 'NR == 2 {print $1}' "$root/maxtime.log")
+    if [ -n "$chunk_max" ]; then
+      awk -v t="$chunk_max" -v le="$le" 'BEGIN { exit !(t > 0 && (le ? t <= 1.0 : t < 1)) }' \
+        && ok "the chunk request keeps the fallback clock's remaining budget ($chunk_max)" \
+        || no "the chunk request got $chunk_max instead of the remaining budget"
+    else
+      ok "the date clock stopped the walk before the chunk request"
+    fi
+    rm -rf "$root"
+  }
+  run_case "a late 404 after the first perl read failed is failed, not layout_changed" \
+    "https://unused.invalid/" 0.8 "" "" 0
+  run_case "a late valid queryId after the first perl read failed is failed, not fresh" \
+    "https://abs.twimg.com/responsive-web/client-web/main.11111111.js" 0.8 "" cache 0
+  run_case "a late 404 with only the date clock is failed, not layout_changed" \
+    "https://unused.invalid/" 0.9 no_python "" 1
+}
+
+test_a_clock_failure_mid_walk_fails_closed(){
+  echo "# regression: a selected clock that stops working fails closed, never layout_changed (#279)"
+  local root; root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  make_clock_fail_shim "$root/bin" "$root/perl-count" 2
+  printf '"https://abs.twimg.com/responsive-web/client-web/main.11111111.js"\n' > "$root/page.html"
+  : > "$root/requests.log"
+  X_QUERYID_BUDGET=2 MOCK_PAGE_DELAY=0.3 MOCK_PERL_COUNT="$root/perl-count" \
+  MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" MOCK_CHUNK_URL="https://unused.invalid/" \
+    run_bm "$root" collect "$root/findings"
+  assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "failed" "a clock that stops mid-walk fails closed as failed"
+  assert_grep "$root/findings/x-bookmarks.md" "budget" "the report names the budget"
+  assert_nogrep "$root/findings/x-bookmarks.md" "X changed its page layout" "and not a layout change"
+  assert_eq "$(grep -c 'abs.twimg.com' "$root/requests.log")" "0" "no chunk is fetched after the clock stops"
+  rm -rf "$root"
+}
+
+test_a_bad_queryid_budget_falls_back_to_the_default(){
+  echo "# a zero or garbage X_QUERYID_BUDGET is replaced by 300 with a warning"
+  local bad root
+  for bad in 0 abc 18446744073709551617; do
+    root=$(setup)
+    rm -f "$root/state/query-id"
+    make_walk_shim "$root/bin"
+    printf '{7:"bundle.Bookmarks"}{7:"0123456789abcdef"}\n' > "$root/page.html"
+    : > "$root/maxtime.log"
+    X_QUERYID_BUDGET="$bad" MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" \
+    MOCK_MAXTIME_LOG="$root/maxtime.log" \
+    MOCK_CHUNK_URL="https://abs.twimg.com/responsive-web/client-web/bundle.Bookmarks.0123456789abcdefa.js" \
+      run_bm "$root" collect "$root/findings"
+    assert_grep "$root/out.txt" "X_QUERYID_BUDGET=$bad is not a positive number; using 300" "$bad falls back to the default with a warning"
+    assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "fresh" "and the walk still succeeds"
+    assert_eq "$(awk 'NR == 1 {print $1}' "$root/maxtime.log")" "30.000" "and the page request is capped at 30s"
+    rm -rf "$root"
+  done
+  root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  printf '{7:"bundle.Bookmarks"}{7:"0123456789abcdef"}\n' > "$root/page.html"
+  : > "$root/maxtime.log"
+  X_QUERYID_BUDGET=08 MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" \
+  MOCK_MAXTIME_LOG="$root/maxtime.log" \
+  MOCK_CHUNK_URL="https://abs.twimg.com/responsive-web/client-web/bundle.Bookmarks.0123456789abcdefa.js" \
+    run_bm "$root" collect "$root/findings"
+  assert_nogrep "$root/out.txt" "X_QUERYID_BUDGET=08" "a leading-zero budget is accepted"
+  assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "fresh" "and the walk still succeeds"
+  assert_eq "$(awk 'NR == 1 {print $1}' "$root/maxtime.log")" "8.000" "and 08 means 8 seconds, not octal"
+  rm -rf "$root"
+}
+
+test_a_fast_walk_succeeds_under_the_budget(){
+  echo "# a fast normal walk finds the queryId well inside a small budget"
+  local root; root=$(setup)
+  rm -f "$root/state/query-id"
+  make_walk_shim "$root/bin"
+  printf '{7:"bundle.Bookmarks"}{7:"0123456789abcdef"}\n' > "$root/page.html"
+  X_QUERYID_BUDGET=2 MOCK_HTML="$root/page.html" MOCK_LOG="$root/requests.log" \
+  MOCK_CHUNK_URL="https://abs.twimg.com/responsive-web/client-web/bundle.Bookmarks.0123456789abcdefa.js" \
+    run_bm "$root" collect "$root/findings"
+  assert_eq "$(cat "$root/state/query-id" 2>/dev/null)" "WALKEDQID" "the queryId is found"
+  assert_eq "$(cat "$root/findings/x-bookmarks-queryid.txt")" "fresh" "and recorded as a fresh scrape"
   rm -rf "$root"
 }
 
@@ -1063,6 +1305,14 @@ test_extraction_ignores_key_order_and_quoting
 test_a_layout_change_is_not_a_network_failure
 test_a_login_redirect_reads_as_expired_cookies
 test_the_walk_is_bounded_when_the_cdn_stalls
+test_the_walk_stops_at_its_wall_clock_budget
+test_the_walk_checks_the_budget_before_terminal_outcomes
+test_a_curl_timeout_on_the_sole_candidate_is_a_budget_failure
+test_the_map_expansion_respects_the_budget
+test_a_first_read_clock_failure_does_not_mix_clocks
+test_a_clock_failure_mid_walk_fails_closed
+test_a_bad_queryid_budget_falls_back_to_the_default
+test_a_fast_walk_succeeds_under_the_budget
 test_default_mode_never_touches_the_browser
 test_unknown_mode_is_graphql_with_a_warning
 test_browser_mode_reads_the_response_from_the_har
