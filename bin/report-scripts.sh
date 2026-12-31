@@ -16,6 +16,7 @@ case "$MAX_BYTES" in ''|*[!0-9]*) MAX_BYTES=100000 ;; esac
 KILL_GRACE="${AUTODREAM_REPORT_KILL_GRACE:-5}"
 case "$KILL_GRACE" in ''|*[!0-9]*) KILL_GRACE=5 ;; esac
 TIMEOUT_S=$((10#$TIMEOUT_S)); MAX_BYTES=$((10#$MAX_BYTES)); KILL_GRACE=$((10#$KILL_GRACE))
+PROBE_TIMEOUT_S=5
 [ "$TIMEOUT_S" -gt 0 ] || TIMEOUT_S=60
 [ "$MAX_BYTES" -gt 0 ] || MAX_BYTES=100000
 [ "$KILL_GRACE" -gt 0 ] || KILL_GRACE=5
@@ -46,11 +47,15 @@ ME = os.getpid()
 DARWIN = sys.platform == "darwin"
 SUBREAPER = 36
 CS_OPS_STATUS, CS_PLATFORM_BINARY = 0, 0x4000000
+PIDT_SHORTBSDINFO, SHORTBSDINFO_WORDS = 13, 16
 APPLE_PYTHON = 3
 TICK = 0.02
 SETTLE = 0.2
+child = None
 statuses = {}
 stopping = []
+known = set()
+strangers = set()
 
 def reap():
     while True:
@@ -63,7 +68,7 @@ def reap():
         if pid == child:
             statuses[pid] = status
 
-def darwin_family():
+def darwin_owners():
     responsible = libc.responsibility_get_pid_responsible_for_pid
     if responsible(ME) != ME:
         raise OSError("this process is not responsible for its descendants")
@@ -72,34 +77,51 @@ def darwin_family():
     count = libc.proc_listallpids(pids, ctypes.sizeof(pids))
     if not 0 < count < size:
         raise OSError("the process list could not be read")
-    return {p for p in pids[:count] if responsible(p) == ME} - {ME}
+    info = (ctypes.c_uint32 * SHORTBSDINFO_WORDS)()
+    size = ctypes.sizeof(info)
+    owners = {}
+    for pid in filter(None, pids[:count]):
+        owners[pid] = {responsible(pid)}
+        if libc.proc_pidinfo(pid, PIDT_SHORTBSDINFO, ctypes.c_uint64(0), info, size) == size:
+            owners[pid].add(info[1])
+    return owners
 
-def linux_family():
-    parents = {}
-    for name in filter(str.isdigit, os.listdir("/proc")):
+def linux_owners():
+    owners = {}
+    for name in os.listdir("/proc"):
+        if not (name.isascii() and name.isdigit()):
+            continue
         try:
             with open("/proc/" + name + "/stat", "rb") as f:
-                parents[int(name)] = int(f.read().rpartition(b")")[2].split()[1])
-        except (FileNotFoundError, ProcessLookupError):
+                owners[int(name)] = {int(f.read().rpartition(b")")[2].split()[1])}
+        except (FileNotFoundError, ProcessLookupError, PermissionError, IndexError):
             continue
-    if ME not in parents:
-        raise OSError("/proc does not list this process")
-    family, found = set(), {ME}
+    return owners
+
+def family():
+    owners = darwin_owners() if DARWIN else linux_owners()
+    if ME not in owners:
+        raise OSError("the process list does not name this process")
+    members, found = set(), {ME} | (known & owners.keys())
     while found:
-        family |= found
-        found = {p for p, parent in parents.items() if parent in family} - family
-    return family - {ME}
+        members |= found
+        found = {p for p, by in owners.items() if by & members} - members - strangers
+    return members - {ME}
+
+def scan():
+    global known
+    has_children = reap()
+    if not DARWIN and not has_children:
+        return set()
+    known = family()
+    if child is not None and child not in statuses:
+        known.add(child)
+    if has_children and not known:
+        raise OSError("the process list does not name a running child")
+    return known
 
 def descendants():
-    has_children = reap()
-    if DARWIN:
-        return (darwin_family() or darwin_family()) - inherited
-    if not has_children:
-        return set()
-    family = linux_family()
-    if not family:
-        raise OSError("/proc does not list a running child")
-    return family
+    return scan() or scan()
 
 def gone_within(seconds, sig=None):
     deadline = time.monotonic() + seconds
@@ -125,10 +147,11 @@ def stop_leftovers(grace, timed_out):
         return "stopped"
     return "alive"
 
-child = None
+if sys.version_info < (3, 8):
+    raise OSError("os.posix_spawnp needs Python 3.8")
 if not DARWIN and libc.prctl(SUBREAPER, 1, 0, 0, 0):
     raise OSError(ctypes.get_errno(), "PR_SET_CHILD_SUBREAPER")
-inherited = darwin_family() if DARWIN else linux_family()
+strangers = family()
 if len(sys.argv) == 1:
     flags = ctypes.c_uint32()
     if DARWIN and libc.csops(ME, CS_OPS_STATUS, ctypes.byref(flags), ctypes.sizeof(flags)):
@@ -141,6 +164,7 @@ child = os.posix_spawnp(sys.argv[4], sys.argv[4:], os.environ, setsigdef=[signal
 while not stopping and child not in statuses:
     reap()
     time.sleep(TICK)
+reap()
 timed_out = child not in statuses
 try:
     verdict = stop_leftovers(grace, timed_out)
@@ -151,29 +175,31 @@ except OSError as e:
         os.kill(child, signal.SIGKILL)
         time.sleep(SETTLE)
 reap()
-with open(left_flag, "w") as f:
+with open(left_flag + ".tmp", "w") as f:
     f.write(verdict)
+os.replace(left_flag + ".tmp", left_flag)
 if not timed_out:
     open(timeout_flag, "w").close()
 status = statuses.get(child, signal.SIGKILL)
 os._exit(128 + os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status))
 '
 
-supervise() {
-  if [ "$(uname -s)" = Darwin ]; then
-    exec python3 -I -S -c "$DISCLAIM_PY" python3 -I -S -c "$SUPERVISE_PY" "$@"
-  fi
-  exec python3 -I -S -c "$SUPERVISE_PY" "$@"
-}
-
 can_supervise() {
-  command -v python3 >/dev/null 2>&1 || return 1
-  ( supervise ) >/dev/null 2>&1 </dev/null
+  local work="$1"
+  SUPERVISOR=(python3 -I -S -c "$SUPERVISE_PY")
+  [ "$(uname -s)" != Darwin ] || SUPERVISOR=(python3 -I -S -c "$DISCLAIM_PY" "${SUPERVISOR[@]}")
+  run_bounded "$PROBE_TIMEOUT_S" "$work/probe.timeout" "$work/probe.left" "$$.probe.$RANDOM" "${SUPERVISOR[@]}" >/dev/null 2>&1 </dev/null
   case $? in
     0) return 0 ;;
     3) echo "report-scripts: python3 is Apple's own build, so a leftover child that clears its environment and is not an Apple binary can go unseen" >&2 ;;
     *) return 1 ;;
   esac
+}
+
+choose_supervision() {
+  SUPERVISED=no
+  if can_supervise "$1"; then SUPERVISED=yes
+  else echo "report-scripts: no kernel process tracking here, so a leftover child can go unseen" >&2; fi
 }
 
 utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -253,27 +279,41 @@ leftover_reason() {
   esac
 }
 
+timeout_reason() {
+  local rc="$1" leftflag="$2" outcome="was stopped"
+  case "$(cat "$leftflag" 2>/dev/null)" in
+    *alive*) outcome="could not be stopped" ;;
+    *unknown*) outcome="could not be checked for processes it left running" ;;
+  esac
+  printf 'FAILED: timed out after %ss and %s (exit %s)' "$TIMEOUT_S" "$outcome" "$rc"
+}
+
 run_bounded() {
   local secs="$1" flag="$2" leftflag="$3" tok="$4" kill_after="$KILL_GRACE" pid wd rc; shift 4
   if [ "$SUPERVISED" = yes ]; then
     kill_after=$((KILL_GRACE * 3))
     printf 'unknown\n' > "$leftflag"
-    supervise "$leftflag" "$flag" "$KILL_GRACE" env "AUTODREAM_REPORT_RUN=$tok" "$@" & pid=$!
+    "${SUPERVISOR[@]}" "$leftflag" "$flag" "$KILL_GRACE" env "AUTODREAM_REPORT_RUN=$tok" "$@" & pid=$!
   else
     env "AUTODREAM_REPORT_RUN=$tok" "$@" & pid=$!
   fi
-  ( sp=""; ended=""
-    trap 'ended=1; if [ -n "$sp" ]; then kill "$sp" 2>/dev/null; exit 0; fi' TERM
-    nap() { sp=""; sleep "$1" & sp=$!; [ -z "$ended" ] || kill "$sp"; wait "$sp"; }
-    nap "$secs" || exit 0
+  ( sp=""; ended=""; starting=""
+    trap 'ended=1; [ -z "$sp" ] || kill "$sp" 2>/dev/null; [ -n "$starting" ] || exit 0' TERM
+    nap() {
+      starting=1; sleep "$1" & sp=$!; starting=""
+      [ -z "$ended" ] || kill "$sp"
+      wait "$sp" || exit 0
+      sp=""
+    }
+    nap "$secs"
     tree="$pid"; [ "$SUPERVISED" = yes ] || tree=$(tree_pids "$pid")
     printf '%s\n' "$tree" > "$flag"
     for p in $tree; do kill -s TERM "$p" 2>/dev/null || true; done
-    nap "$kill_after" || exit 0
+    nap "$kill_after"
     for p in $tree; do kill -s KILL "$p" 2>/dev/null || true; done ) >/dev/null 2>&1 & wd=$!
   wait "$pid"; rc=$?
   kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
-  if [ -s "$flag" ]; then settle_tree "$flag"; fi
+  if [ "$SUPERVISED" != yes ] && [ -s "$flag" ]; then settle_tree "$flag"; fi
   reap_marked "$tok" "$leftflag"
   return "$rc"
 }
@@ -315,6 +355,7 @@ collect() {
   local fdir="${1:-}" snapfile="${2:-}" checked=1
   [ -n "$fdir" ] && [ -d "$fdir" ] && [ -w "$fdir" ] || { echo "report-scripts: findings dir not writable: $fdir" >&2; return 1; }
   local work; work=$(mktemp -d "${TMPDIR:-/tmp}/report-scripts.XXXXXX") || { echo "report-scripts: no temp dir" >&2; return 1; }
+  work=$(cd "$work" && pwd -P) || { echo "report-scripts: the temp dir is not usable" >&2; return 1; }
   find "$fdir" -maxdepth 1 \( -name 'report-*.md' -o -name report-index.txt \) -exec rm -f {} + \
     || { echo "report-scripts: could not remove the earlier report files in $fdir" >&2; rm -rf "$work"; return 1; }
 
@@ -330,9 +371,7 @@ collect() {
   local state; state=$(sed -n 1p "$snapfile" 2>/dev/null)
 
   if [ "$state" = "#present" ]; then
-    SUPERVISED=no
-    if can_supervise; then SUPERVISED=yes
-    else echo "report-scripts: no kernel process tracking here, so a leftover child that clears its environment can go unseen" >&2; fi
+    SUPERVISED=""
     while IFS=$'\t' read -r want line || [ -n "$line" ]; do
       case "$want" in '#'*) continue ;; esac
       lineno=$((lineno + 1))
@@ -382,12 +421,13 @@ collect() {
         continue
       fi
 
+      [ -n "$SUPERVISED" ] || choose_supervision "$work"
       tflag="$work/timeout.$n"; : > "$tflag"
       lflag="$work/left.$n"; : > "$lflag"
       ( ulimit -f "$FILE_LIMIT_KB" 2>/dev/null; cd "$HOME" 2>/dev/null || cd /; run_bounded "$TIMEOUT_S" "$tflag" "$lflag" "$$.$n.$RANDOM" "$path" ${args[@]+"${args[@]}"} ) < /dev/null > "$out" 2> "$err"
       rc=$?
       if [ -s "$tflag" ]; then
-        status=timeout; reason="FAILED: timed out after ${TIMEOUT_S}s and was stopped (exit $rc)"
+        status=timeout; reason=$(timeout_reason "$rc" "$lflag")
       elif [ "$rc" -eq 153 ]; then
         status=failed; reason="FAILED: output exceeded the ${FILE_LIMIT_KB} KB per-file limit and was stopped (exit 153, SIGXFSZ)"
       elif [ -s "$lflag" ]; then

@@ -455,6 +455,58 @@ TMO=2 KG=3 collect
 assert_dead "$C/late.pid" "the TERM-ignoring child is dead"
 assert_eq "$(row late)" "failed" "the command ended in time, so the row is failed"
 
+echo "# a supervisor on Apple's python3 still stops the processes it can reach through their parents"
+new_case apple_python
+OTHER_PY=$(command -v python3)
+mkdir -p "$C/apple"
+[ ! -x /usr/bin/python3 ] || ln -s /usr/bin/python3 "$C/apple/python3"
+cat > "$C/leaf.py" <<'PY'
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[1], "w") as f:
+    f.write(str(os.getpid()))
+time.sleep(300)
+PY
+mk_script "$SCRIPTS/exec.sh" <<SH
+#!/bin/bash
+exec env -i "$OTHER_PY" -I -S "$C/leaf.py" "$C/exec.pid"
+SH
+mk_script "$SCRIPTS/wait.sh" <<SH
+#!/bin/bash
+env -i "$OTHER_PY" -I -S "$C/leaf.py" "$C/wait.pid" &
+wait
+SH
+printf 'exec %s\nwait %s\n' "$SCRIPTS/exec.sh" "$SCRIPTS/wait.sh" > "$CONF"
+PATH="$C/apple:$PATH" TMO=2 KG=1 collect
+for e in exec wait; do
+  assert_dead "$C/$e.pid" "$e: a TERM-ignoring process under env -i is dead after the timeout"
+  assert_eq "$(row "$e")" "timeout" "$e: the row says timeout"
+done
+
+echo "# a python3 that hangs cannot hold the collector, and is not started when nothing will run"
+new_case stalled_python
+mkdir -p "$C/hung"
+printf '#!/bin/bash\necho $$ >> "%s/hung.pid"\nexec /bin/sleep 300\n' "$C" > "$C/hung/python3"; chmod +x "$C/hung/python3"
+printf '# nothing\n' > "$CONF"
+PATH="$C/hung:$PATH" KG=1 collect
+assert_eq "$RC" "0" "a comments-only conf exits 0"
+assert_no_file "$C/hung.pid" "and never starts python3"
+printf 'x /bin/echo hi\n' > "$CONF"
+t0=$SECONDS
+PATH="$C/hung:$PATH" KG=1 collect
+[ $((SECONDS - t0)) -lt 30 ] && ok "the collector returned in $((SECONDS - t0))s" || no "a hung python3 held the collector for $((SECONDS - t0))s"
+assert_dead "$C/hung.pid" "the hung python3 was stopped"
+assert_grep "$F/report-x.md" '^hi$' "the command still ran"
+assert_grep "$C/collect.err" 'no kernel process tracking' "and the collector says the tracker is off"
+
+echo "# a relative TMPDIR works although commands run from HOME"
+new_case reltmp
+mkdir -p "$C/launch/temp"
+printf 'x /bin/echo hi\n' > "$CONF"
+( cd "$C/launch" && HOME="$C/home" AUTODREAM_DIR="$C/ad" TMPDIR=temp bash "$BIN" collect "$F" ) > "$C/collect.out" 2> "$C/collect.err"
+assert_eq "$(row x)" "ok" "the row is ok"
+assert_eq "$(ls "$C/launch/temp")" "" "and the work directory is removed"
+
 echo "# a child that ends on its own right after its command is not a leftover"
 new_case brief
 mk_script "$SCRIPTS/brief.sh" <<'SH'
@@ -489,10 +541,11 @@ mk_script "$SCRIPTS/slow.sh" <<'SH'
 #!/bin/bash
 exec sleep 300
 SH
+cp "$SUITE_TMP/apple_python/leaf.py" "$C/leaf.py"
 mk_script "$SCRIPTS/leaky.sh" <<SH
 #!/bin/bash
-/bin/sleep 300 &
-echo \$! > "$C/leaky.pid"
+"$OTHER_PY" -I -S "$C/leaf.py" "$C/leaky.pid" >/dev/null 2>&1 &
+sleep 0.5
 SH
 printf 'clean %s\n' "$SCRIPTS/clean.sh" > "$CONF"
 PATH="$C/nops:$PATH" collect
@@ -502,12 +555,21 @@ assert_eq "$(row clean)" "failed" "both fail: a clean command is failed"
 assert_grep "$F/report-clean.md" 'could not check whether the command left a process running' "and the report says the check could not be made"
 if ps axeww -o pid= > /dev/null 2>&1; then
   printf 'clean %s\nslow %s\nleaky %s\n' "$SCRIPTS/clean.sh" "$SCRIPTS/slow.sh" "$SCRIPTS/leaky.sh" > "$CONF"
+  env AUTODREAM_PS_PROBE=1 "$OTHER_PY" -I -S "$C/leaf.py" "$C/probe.pid" & probe_pid=$!
+  await_pid "$C/probe.pid" > /dev/null
+  env_visible=no; ps eww -o command= -p "$probe_pid" | grep -q 'AUTODREAM_PS_PROBE=1' && env_visible=yes
+  kill -KILL "$probe_pid"; wait "$probe_pid" 2>/dev/null
   PATH="$C/nopy:$PATH" TMO=2 KG=1 collect
   assert_grep "$C/collect.err" 'no kernel process tracking' "no python3: the collector says the tracker is off"
   assert_eq "$(row clean)" "ok" "no python3: a clean command is ok"
   assert_eq "$(row slow)" "timeout" "no python3: a hung command still times out"
-  assert_eq "$(row leaky)" "failed" "no python3: a leftover child that keeps its environment is still found"
-  assert_dead "$C/leaky.pid" "no python3: and stopped"
+  if [ "$env_visible" = yes ]; then
+    assert_eq "$(row leaky)" "failed" "no python3: a leftover child that keeps its environment is still found"
+    assert_dead "$C/leaky.pid" "no python3: and stopped"
+  else
+    kill -KILL "$(await_pid "$C/leaky.pid")"
+    skip "ps does not show the environment of $OTHER_PY here (macOS hides it for Apple binaries), so the marker cannot find it"
+  fi
 else skip "ps cannot list processes here (the sandbox), so the fallback without python3 is not exercised"; fi
 
 echo "# an unwritable findings dir is a loud failure, not a silent one"
