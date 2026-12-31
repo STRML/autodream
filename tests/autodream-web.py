@@ -471,7 +471,7 @@ l1_chunks_elided threads_linked threads_unassigned threads_unmeasured""".split()
         self.assertIsNone(response.headers["Location"])
         self.assertIn('http-equiv="refresh" content="0;url=/"', response.text)
         cookie_header = response.headers["Set-Cookie"]
-        for attribute in ("HttpOnly", "SameSite=Strict", "Path=/"):
+        for attribute in ("HttpOnly", "SameSite=Lax", "Path=/"):
             self.assertIn(attribute, cookie_header)
         cookie = cookie_header.split(";", 1)[0]
         authenticated = self.request("GET", "/", cookie=cookie)

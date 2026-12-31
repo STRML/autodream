@@ -257,7 +257,7 @@ class AutodreamHandler(BaseHTTPRequestHandler):
             if len(handoffs) == 1 and HANDOFF_ID.fullmatch(handoffs[0]):
                 (self.server.install / f"web-login-{handoffs[0]}.html").unlink(missing_ok=True)
             self.respond(200, SAME_ORIGIN_HOP, content_type="text/html; charset=utf-8", headers={
-                "Set-Cookie": f"{COOKIE_NAME}={self.server.token}; HttpOnly; SameSite=Strict; Path=/",
+                "Set-Cookie": f"{COOKIE_NAME}={self.server.token}; HttpOnly; SameSite=Lax; Max-Age=2592000; Path=/",
             })
             return
         if target.path.startswith("/api/"):
