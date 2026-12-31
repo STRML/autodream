@@ -29,10 +29,7 @@ setup() {
   printf '# skills-inventory.txt — authoritative active on-disk skill list\n' > "$fd/skills-inventory.txt"
   printf '# Operator notes\n\nNo active operator notes.\n' > "$fd/operator-notes.md"
   printf '{"type":"user","message":{"content":"sync only the output files"}}\n' > "$transcript"
-  hash=$(printf '%s' "$transcript" | shasum -a 1 | cut -c1-12)
-  printf '%s\n' "$transcript" > "$AUTODREAM_DIR/findings/$past/sessions.txt"
-  printf '%s\tclaude\n' "$hash" > "$AUTODREAM_DIR/findings/$past/sessions-source.txt"
-  candidate sync-output "$hash" > "$rows"
+  use_transcript
 }
 
 candidate() {
@@ -244,10 +241,7 @@ test_worker_failure() {
   local old="$hash" mode
   mv "$transcript" "$transcript.new"
   transcript="$transcript.new"
-  hash=$(printf '%s' "$transcript" | shasum -a 1 | cut -c1-12)
-  printf '%s\n' "$transcript" > "$AUTODREAM_DIR/findings/$past/sessions.txt"
-  printf '%s\tclaude\n' "$hash" > "$AUTODREAM_DIR/findings/$past/sessions-source.txt"
-  candidate sync-output "$hash" > "$rows"
+  use_transcript
   answer '{"name":"sync-output","files":[{"path":"SKILL.md","content":"---\nname: sync-output\n---\nLinked answer\n"}]}'
   for mode in timeout failure empty linked; do
     MOCK_DRAFT_MODE="$mode" run && stats 0 0 1 1 && [ "$(manifest_hash)" = "$old" ] || return 1
@@ -410,7 +404,18 @@ test_frontmatter_names_the_skill() {
     answer '{"name":"sync-output","files":[{"path":"SKILL.md","content":"---\n'"$(printf '%s' "$front" | sed 's/"/\\"/g')"'\n---\nname: sync-output\n"}]}'
     rejects_answer || return 1
   done
-  for front in 'description: Sync.\nname: sync-output' "name: 'sync-output'" 'name: \"sync-output\" # skill' 'name: sync-output\r\ndescription: |\r\n  name: other-skill'; do
+  for front in '"na\\u006de": other-skill' '? name\n: other-skill' '!!str name: other-skill' '&key name: other-skill' '{name: other-skill}' '--- \nname: other-skill' \
+    'description: x\0342\0200\0250name: other-skill' '# x\rname: other-skill'; do
+    answer "$(jq -cn --arg front "name: sync-output
+$(printf '%b' "$front")" '{name:"sync-output",files:[{path:"SKILL.md",content:("---\n" + $front + "\n---\nBody\n")}]}')"
+    rejects_answer || return 1
+  done
+  for front in 'description: "x\nname: sync-output\n"' 'metadata:\n  a: "x\nname: sync-output\n"' 'tools: [Read,\nname: sync-output\n]'; do
+    answer "$(jq -cn --arg front "$(printf '%b' "$front")" '{name:"sync-output",files:[{path:"SKILL.md",content:("---\n" + $front + "\n---\nBody\n")}]}')"
+    rejects_answer || return 1
+  done
+  for front in 'description: >-\n  Sync.\nname: sync-output\nallowed-tools:\n- Read\nmetadata:\n  name: other-skill' \
+    'description: Sync.\nname: sync-output' "name: 'sync-output'" 'name: \"sync-output\" # skill' 'name: sync-output\r\ndescription: |\r\n  name: other-skill'; do
     answer '{"name":"sync-output","files":[{"path":"SKILL.md","content":"---\n'"$front"'\n---\nBody\n"}]}'
     run && stats 1 0 0 1 && /bin/bash "$bin" --drop sync-output || return 1
   done
@@ -437,6 +442,28 @@ test_repository_skill_counts_as_installed() {
       rmdir "$repo/$skills/sync-output"
       run && stats 1 0 0 1 && [ -f "$drafts/sync-output--my-repo/SKILL.md" ] || return 1
     done
+  done
+}
+
+test_repository_skill_installed_while_a_draft_is_building() {
+  local skills cwd
+  for skills in .agents/skills .claude/skills; do
+    setup "late-install-${skills%%/*}"
+    cwd="$SUITE_TMP/late-install-${skills%%/*}/my-repo"
+    mkdir -p "$cwd"
+    jq -cn --arg cwd "$cwd" '{type:"user",cwd:$cwd,message:{content:"sync only the output files"}}' > "$transcript"
+    edit_candidate '.scope = "my-repo"' || return 1
+    start_gated_run || { finish_gated_run; return 1; }
+    mkdir -p "$cwd/$skills/sync-output"
+    finish_gated_run && stats 0 1 0 1 && reason installed 1 && [ ! -e "$drafts/sync-output--my-repo" ] || return 1
+  done
+}
+
+test_scope_with_a_line_separator_is_malformed() {
+  setup scope-separator
+  local separator
+  for separator in '\u2028' '\u2029' '\u0085'; do
+    edit_candidate ".scope = \"my${separator}project\"" && run && stats 0 1 0 1 && reason malformed 1 && no_worker || return 1
   done
 }
 
@@ -719,6 +746,8 @@ run_case test_reworded_candidate_keeps_its_draft
 run_case test_longest_valid_candidate_keeps_a_readable_manifest
 run_case test_frontmatter_names_the_skill
 run_case test_repository_skill_counts_as_installed
+run_case test_repository_skill_installed_while_a_draft_is_building
+run_case test_scope_with_a_line_separator_is_malformed
 run_case test_worklist_hash_matches_session_hash
 run_case test_window_off_keeps_the_whole_transcript
 run_case test_decline_or_drop_while_a_draft_is_building

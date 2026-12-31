@@ -28,11 +28,11 @@ HASH = re.compile(r"[0-9a-f]{12}")
 SCOPE_DIGEST = re.compile(r"~[0-9a-f]{64}")
 PUBLISHED = "published.txt"
 DROPPED = "dropped.txt"
-DRAFTED_FIELDS = ("name", "trigger", "scope", "steps", "script")
 FILE_PATH = re.compile(r"SKILL\.md|scripts/[a-z0-9][a-z0-9._-]*|references/[a-z0-9][a-z0-9._-]*\.md")
 FRONTMATTER = re.compile(r"\A---\r?\n([\s\S]+?)\r?\n---(?:\r?\n|\Z)")
-NAME_ENTRY = re.compile(r"""^(['"]?)name\1[ \t]*:(.*(?:\n(?:[ \t].*)?)*)""", re.MULTILINE)
-NAME_VALUE = re.compile(r"""[ \t]+(['"]?)([a-z0-9-]+)\1(?:[ \t]+#.*)?""")
+FIELD = re.compile(r"([A-Za-z0-9_-]+)[ \t]*:(?:[ \t]+(.*))?")
+ONE_LINE_VALUE = re.compile(r"""[A-Za-z0-9(].*|[|>][-+0-9]*|"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'""")
+NAME_VALUE = re.compile(r"""(['"]?)([a-z0-9-]+)\1(?:[ \t]+#.*)?""")
 BYPASS = ("dangerouslyDisableSandbox", "--dangerously-skip-permissions", "bypassPermissions")
 CREDENTIAL = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|rk|pk)[-_](?:live|test|ant|proj)[-_A-Za-z0-9]{12,}"
@@ -79,6 +79,7 @@ def valid_name(value):
 def valid_scope(value):
     return (
         isinstance(value, str) and bool(value.strip()) and len(value) <= SCOPE_LIMIT and value not in (".", "..")
+        and value.splitlines() == [value]
         and not any(char in "/\\" or ord(char) < 32 or ord(char) == 127 or 0xD800 <= ord(char) <= 0xDFFF
                     for char in value)
     )
@@ -168,9 +169,28 @@ def read_candidate(raw):
 
 def frontmatter_name(text):
     block = FRONTMATTER.match(text)
-    entries = NAME_ENTRY.findall("\n".join(block[1].splitlines())) if block else []
-    value = NAME_VALUE.fullmatch(entries[0][1].rstrip()) if len(entries) == 1 else None
-    return value[2] if value else None
+    name = key = None
+    for line in block[1].replace("\r\n", "\n").split("\n") if block else ():
+        if len(line.splitlines()) > 1:
+            return None
+        if not line.strip() or line.startswith("#"):
+            continue
+        if line.startswith((" ", "\t", "- ")):
+            if key in (None, "name"):
+                return None
+            continue
+        field = FIELD.fullmatch(line)
+        if not field:
+            return None
+        key, value = field[1], (field[2] or "").rstrip()
+        if key == "name":
+            named = NAME_VALUE.fullmatch(value)
+            if name or not named:
+                return None
+            name = named[2]
+        elif not name and not ONE_LINE_VALUE.fullmatch(value):
+            return None
+    return name
 
 
 def read_answer(path, name):
@@ -198,7 +218,7 @@ def read_answer(path, name):
             raise ValueError("draft file exceeds 64 KiB")
         contents[rel] = data
     if "SKILL.md" not in contents or frontmatter_name(contents["SKILL.md"].decode("utf-8")) != name:
-        raise ValueError("SKILL.md frontmatter is missing or does not name the skill")
+        raise ValueError("SKILL.md frontmatter is missing, unsupported or does not name the skill")
     if sum(map(len, contents.values())) > TOTAL_LIMIT:
         raise ValueError("draft exceeds 256 KiB")
     return contents
@@ -440,14 +460,18 @@ def declined_keys(notes):
     return declined
 
 
-def refusal(root, folder, day, candidate, dropped):
+def has_skill(skill_dirs, name):
+    return any((folder / name).is_dir() for folder in skill_dirs)
+
+
+def refusal(root, folder, day, candidate, dropped, skill_dirs):
     name, scope = candidate["name"], candidate["scope"]
     key = draft_key(name, scope)
     installed = installed_skills(folder)
     declined = declined_keys(optional_lines(folder / "operator-notes.md")) | declined_keys(current_notes(day))
     if key in optional_lines(root / PUBLISHED):
         return "published"
-    if scope == "global" and (name in installed or (AGENTS / name).is_dir() or (CLAUDE / name).is_dir()):
+    if (scope == "global" and name in installed) or has_skill(skill_dirs, name):
         return "installed"
     if decline_key(name, scope) in declined:
         return "declined"
@@ -456,19 +480,19 @@ def refusal(root, folder, day, candidate, dropped):
     return None
 
 
-def in_session_repository(name, source, session):
+def repository_skill_dirs(source, session):
     project = subprocess.run(["/bin/bash", "-c", PROJECT_SOURCE, "skill-drafts", BIN / "adapters.sh", source, session],
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     cwd = os.fsdecode(project.stdout).rstrip("\n")
     if project.returncode or not cwd:
-        return False
+        return []
     git = subprocess.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     roots = [cwd]
     if git.returncode == 0:
         checkout, common = os.fsdecode(git.stdout).split("\n")[:2]
         roots += [checkout, os.path.dirname(common)]
-    return any(Path(root, skills, name).is_dir() for root in roots for skills in (".agents/skills", ".claude/skills"))
+    return [Path(root, skills) for root in roots for skills in (".agents/skills", ".claude/skills")]
 
 
 def confined_tool(confiner):
@@ -654,7 +678,7 @@ def prepare_draft(stage, contents, candidate, evidence, day, model):
         if rel.startswith("scripts/"):
             file.chmod(0o700)
             check_script(file, data, cache)
-    manifest = {key: candidate[key] for key in DRAFTED_FIELDS}
+    manifest = {key: candidate[key] for key in ("name", "trigger", "scope", "steps", "script")}
     manifest.update(evidence=evidence, report_date=day, model=model,
                     drafted_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
     (staged / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -695,8 +719,9 @@ def draft_candidates(root, folder, rows, day, limit, counts, windowed):
             continue
         name = candidate["name"]
         scope = candidate["scope"]
+        skill_dirs = [AGENTS, CLAUDE] if scope == "global" else []
         try:
-            reason = refusal(root, folder, day, candidate, dropped)
+            reason = refusal(root, folder, day, candidate, dropped, skill_dirs)
             if reason:
                 skip(counts, reason)
                 continue
@@ -707,9 +732,11 @@ def draft_candidates(root, folder, rows, day, limit, counts, windowed):
                     raise ValueError("no usable evidence transcripts")
                 skip(counts, "no_evidence")
                 continue
-            if scope != "global" and any(in_session_repository(name, source, path) for _, path, source in resolved):
-                skip(counts, "installed")
-                continue
+            if scope != "global":
+                skill_dirs = [skills for _, path, source in resolved for skills in repository_skill_dirs(source, path)]
+                if has_skill(skill_dirs, name):
+                    skip(counts, "installed")
+                    continue
             destination = root / draft_key(name, scope)
             with draft_stage(root) as stage:
                 worker = stage / "worker"
@@ -726,7 +753,7 @@ def draft_candidates(root, folder, rows, day, limit, counts, windowed):
                 contents = worker_answer(prefix, worker, candidate, transcripts, model, seconds)
                 staged = prepare_draft(stage, contents, candidate, evidence, day, model)
                 with draft_lock(root):
-                    reason = refusal(root, folder, day, candidate, dropped)
+                    reason = refusal(root, folder, day, candidate, dropped, skill_dirs)
                     if not reason and unchanged(destination, candidate, evidence):
                         reason = "unchanged"
                     if reason:
