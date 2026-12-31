@@ -16,7 +16,8 @@ setup() {
   export DREAMS_DIR="$SUITE_TMP/$1/dreams" MOCK_DRAFT_LOG="$SUITE_TMP/$1/calls"
   export AGENTS_SKILLS_DIR="$HOME/.agents/skills" CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
   export L1_CONFINE_TOOL=sandbox-exec AUTODREAM_SKILL_DRAFTS=1 AUTODREAM_SKILL_DRAFT_TIMEOUT=2
-  unset MOCK_DRAFT_ANSWER MOCK_DRAFT_MODE MOCK_DRAFT_EVIDENCE AUTODREAM_SKILL_DRAFTS_MAX
+  unset MOCK_DRAFT_ANSWER MOCK_DRAFT_MODE MOCK_DRAFT_EVIDENCE MOCK_DRAFT_GATE AUTODREAM_SKILL_DRAFTS_MAX
+  unset AUTODREAM_WINDOW AUTODREAM_NOTES_FILE AUTODREAM_VAULT_DIR AUTODREAM_CONFIG
   fd="$AUTODREAM_DIR/findings/$day"
   rows="$fd/skill-candidates.jsonl"
   drafts="$AUTODREAM_DIR/skill-drafts"
@@ -26,6 +27,7 @@ setup() {
   printf 'AUTODREAM_QUESTIONS_BEGIN\n## Open questions\nNone.\nAUTODREAM_QUESTIONS_END\n<!-- autodream:open-questions=0 -->\n' > "$DREAMS_DIR/$day.md"
   printf 'procedures_rows: 1\n' > "$fd/run-stats.txt"
   printf '# skills-inventory.txt — authoritative active on-disk skill list\n' > "$fd/skills-inventory.txt"
+  printf '# Operator notes\n\nNo active operator notes.\n' > "$fd/operator-notes.md"
   printf '{"type":"user","message":{"content":"sync only the output files"}}\n' > "$transcript"
   hash=$(printf '%s' "$transcript" | shasum -a 1 | cut -c1-12)
   printf '%s\n' "$transcript" > "$AUTODREAM_DIR/findings/$past/sessions.txt"
@@ -36,6 +38,31 @@ setup() {
 candidate() {
   jq -cn --arg name "$1" --arg hash "$2" --arg date "$past" \
     '{name:$name,trigger:"When syncing output files",scope:"global",evidence:[{date:$date,hash:$hash}],steps:["List output files","Sync output files"],script:null}'
+}
+
+use_transcript() {
+  hash=$(printf '%s' "$transcript" | shasum -a 1 | cut -c1-12)
+  printf '%s\n' "$transcript" > "$AUTODREAM_DIR/findings/$past/sessions.txt"
+  printf '%s\tclaude\n' "$hash" > "$AUTODREAM_DIR/findings/$past/sessions-source.txt"
+  candidate sync-output "$hash" > "$rows"
+}
+
+edit_candidate() { jq -c "$1" "$rows" > "$rows.new" && mv "$rows.new" "$rows"; }
+
+start_gated_run() {
+  export MOCK_DRAFT_GATE="$out.release" AUTODREAM_SKILL_DRAFT_TIMEOUT=10
+  /bin/bash "$bin" "$day" > "$out" 2> "$out.err" &
+  gated_pid=$!
+  local n=0
+  while [ ! -f "$MOCK_DRAFT_GATE.ready" ] && kill -0 "$gated_pid" 2>/dev/null && [ "$n" -lt 500 ]; do
+    sleep 0.02; n=$((n + 1))
+  done
+  [ -f "$MOCK_DRAFT_GATE.ready" ]
+}
+
+finish_gated_run() {
+  touch "$MOCK_DRAFT_GATE"
+  wait "$gated_pid"
 }
 
 run() { /bin/bash "$bin" "$day" > "$out" 2> "$out.err"; }
@@ -353,11 +380,119 @@ test_unconfined_reports_once() {
   MOCK_DRAFT_REFUSE_ENGINE=1 run && [ "$(grep '^skill_drafts: ' "$out" | tail -n 1)" = 'skill_drafts: unconfined' ]
 }
 
-test_changed_candidate_redrafts() {
-  setup changed-candidate
+test_reworded_candidate_keeps_its_draft() {
+  setup reworded-candidate
   run && stats 1 0 0 1 || return 1
-  jq -c '.trigger = "When syncing only changed output files"' "$rows" > "$rows.new" && mv "$rows.new" "$rows" || return 1
-  run && stats 1 0 0 1 && [ "$(jq -r .trigger "$drafts/sync-output/MANIFEST.json")" = 'When syncing only changed output files' ]
+  edit_candidate '.trigger = "When output files need a sync" | .steps = ["Find outputs","Copy them","Check them"] | .script = "A sync helper"' || return 1
+  run && stats 0 1 0 1 && reason unchanged 1 && [ "$(wc -l < "$MOCK_DRAFT_LOG" | tr -d ' ')" = 1 ] &&
+    [ "$(jq -r .trigger "$drafts/sync-output/MANIFEST.json")" = 'When syncing output files' ]
+}
+
+test_longest_valid_candidate_keeps_a_readable_manifest() {
+  setup longest-candidate
+  python3 -c '
+import json, pathlib, sys
+rows = pathlib.Path(sys.argv[1])
+row = json.loads(rows.read_text())
+row.update(trigger="\U0001f41d" * 300, script="\U0001f41d" * 300, scope="\U0001f41d" * 255, steps=["\U0001f41d" * 2000] * 8)
+rows.write_text(json.dumps(row) + "\n")
+' "$rows"
+  run && stats 1 0 0 1 && [ "$(/bin/bash "$bin" --list | wc -l | tr -d ' ')" = 1 ] || return 1
+  run && stats 0 1 0 1 && reason unchanged 1 || return 1
+  edit_candidate '.steps[0] += "x"' && run && stats 0 1 0 1 && reason malformed 1
+}
+
+test_frontmatter_names_the_skill() {
+  setup frontmatter-name
+  local front
+  for front in 'name: other-skill' 'description: Sync.' 'name: sync-output\nname: other-skill' \
+    'name: sync-output\n"name": other-skill' 'name: sync-output\n  extra' '  name: sync-output' 'name: sync-output-2'; do
+    answer '{"name":"sync-output","files":[{"path":"SKILL.md","content":"---\n'"$(printf '%s' "$front" | sed 's/"/\\"/g')"'\n---\nname: sync-output\n"}]}'
+    rejects_answer || return 1
+  done
+  for front in 'description: Sync.\nname: sync-output' "name: 'sync-output'" 'name: \"sync-output\" # skill' 'name: sync-output\r\ndescription: |\r\n  name: other-skill'; do
+    answer '{"name":"sync-output","files":[{"path":"SKILL.md","content":"---\n'"$front"'\n---\nBody\n"}]}'
+    run && stats 1 0 0 1 && /bin/bash "$bin" --drop sync-output || return 1
+  done
+}
+
+test_repository_skill_counts_as_installed() {
+  local root skills
+  for root in checkout worktree; do
+    for skills in .agents/skills .claude/skills; do
+      setup "repository-${root}-${skills%%/*}"
+      local repo="$SUITE_TMP/repository-${root}-${skills%%/*}/my-repo" cwd
+      git init -q "$repo" &&
+        git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init || return 1
+      cwd="$repo"
+      if [ "$root" = worktree ]; then
+        cwd="$repo-tree"
+        git -C "$repo" worktree add -q "$cwd" || return 1
+      fi
+      mkdir -p "$cwd/src"
+      jq -cn --arg cwd "$cwd/src" '{type:"user",cwd:$cwd,message:{content:"sync only the output files"}}' > "$transcript"
+      edit_candidate '.scope = "my-repo"' || return 1
+      mkdir -p "$repo/$skills/sync-output"
+      run && stats 0 1 0 1 && reason installed 1 && no_worker || return 1
+      rmdir "$repo/$skills/sync-output"
+      run && stats 1 0 0 1 && [ -f "$drafts/sync-output--my-repo/SKILL.md" ] || return 1
+    done
+  done
+}
+
+test_worklist_hash_matches_session_hash() {
+  setup worklist-hash
+  python3 - "$REPO/bin/skill-drafts.py" "$REPO/bin/lib-project.sh" "$AUTODREAM_DIR/findings/$past" <<'PY'
+import importlib.util, os, pathlib, subprocess, sys
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("sd", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+sys.dont_write_bytecode = True
+spec.loader.exec_module(mod)
+folder = pathlib.Path(sys.argv[3])
+paths = [b"/plain.jsonl", b"/a b/'q\"$x`.jsonl", b"/back\\slash\\n", "/\u00e9\U0001f41d.jsonl".encode(), b"/latin-\xe9", b"/ends in space "]
+expected = {
+    subprocess.check_output(["/bin/bash", "-c", '. "$1"; session_hash "$2"', "t", sys.argv[2], path]).decode(): pathlib.Path(os.fsdecode(path))
+    for path in paths
+}
+(folder / "sessions.txt").write_bytes(b"\n".join([paths[0], b"", *paths]))
+with patch.object(subprocess, "Popen", side_effect=AssertionError("worklist spawned a process")):
+    actual, _ = mod.worklist(folder.name, None)
+assert actual == expected, (actual, expected)
+PY
+}
+
+test_window_off_keeps_the_whole_transcript() {
+  setup window-off
+  printf '{"type":"user","timestamp":"2026-11-30T12:00:00Z","message":{"content":"OTHER-DAY"}}\n' > "$transcript"
+  TZ=UTC run && stats 0 0 1 1 && no_worker || return 1
+  TZ=UTC AUTODREAM_WINDOW=0 MOCK_DRAFT_EVIDENCE="$out.evidence" run && stats 1 0 0 1 &&
+    grep -Fq OTHER-DAY "$out.evidence" && /bin/bash "$bin" --drop sync-output || return 1
+  printf 'session_window: off\n' >> "$fd/run-stats.txt"
+  TZ=UTC run && stats 1 0 0 1
+}
+
+test_decline_or_drop_while_a_draft_is_building() {
+  local mode expected
+  for mode in decline drop both; do
+    setup "withdrawn-$mode"
+    start_gated_run || { finish_gated_run; return 1; }
+    expected=declined
+    if [ "$mode" = drop ]; then expected=dropped
+    else /bin/bash "$REPO/bin/autodream-note.sh" --expires 2027-02-27 "skill candidate sync-output declined" > /dev/null; fi
+    [ "$mode" = decline ] || /bin/bash "$bin" --drop sync-output || { finish_gated_run; return 1; }
+    finish_gated_run && stats 0 1 0 1 && reason "$expected" 1 && no_draft || return 1
+    unset MOCK_DRAFT_GATE
+  done
+  setup dropped-before
+  run && stats 1 0 0 1 && /bin/bash "$bin" --drop sync-output && run && stats 1 0 0 1
+}
+
+test_expired_decline_does_not_block() {
+  setup expired-decline
+  printf -- '- [2026-08-01] (expires 2026-11-01) skill candidate sync-output declined\n' > "$AUTODREAM_DIR/notes.md"
+  run && stats 1 0 0 1
 }
 
 test_decline_is_scoped() {
@@ -400,6 +535,11 @@ test_declined_or_installed() {
 
 test_unknown_exclusions_suppress_drafts() {
   setup unknown-exclusions
+  rm "$fd/operator-notes.md" || return 1
+  run && grep -Fxq 'skill_drafts: unmeasured' "$out" && no_worker || return 1
+  printf '# Operator notes\n' > "$fd/operator-notes.md"
+  printf '# skills-inventory.txt unavailable from: omp\nother-skill\n' >> "$fd/skills-inventory.txt"
+  run && grep -Fxq 'skill_drafts: unmeasured' "$out" && no_worker || return 1
   rm "$fd/skills-inventory.txt" || return 1
   run && grep -Fxq 'skill_drafts: unmeasured' "$out" && no_worker || return 1
   printf '# skills-inventory.txt unavailable\n' > "$fd/skills-inventory.txt"
@@ -411,13 +551,18 @@ test_unknown_exclusions_suppress_drafts() {
   run && grep -Fxq 'skill_drafts: unmeasured' "$out" && no_worker && no_draft
 }
 
-test_stage_cleanup_reclaims_reused_pid() {
-  setup reused-pid
-  local stale="$drafts/.stage-$$-1-stale" live="$drafts/.stage-$$-1577836800000000000-live" shim="$out.ps"
-  mkdir -p "$stale" "$live" "$shim" || return 1
-  printf '#!/bin/bash\n[ "$*" = "-o lstart= -p %s" ] || exit 1\nprintf "Wed Jan  1 00:00:00 2020\\n"\n' "$$" > "$shim/ps"
-  chmod +x "$shim/ps"
-  PATH="$shim:$PATH" AUTODREAM_SKILL_DRAFTS_MAX=0 run && [ ! -e "$stale" ] && [ -d "$live" ]
+test_cleanup_spares_only_locked_stages() {
+  setup stage-owner
+  mkdir -p "$drafts/.stage-stale" "$drafts/.stage-live" && touch "$drafts/.published-abandoned" "$drafts/.dropped-abandoned" || return 1
+  python3 -c '
+import fcntl, os, subprocess, sys
+owner = os.open(sys.argv[1], os.O_RDONLY)
+fcntl.flock(owner, fcntl.LOCK_EX)
+subprocess.run(["/bin/bash", *sys.argv[2:]], check=True, stdout=subprocess.DEVNULL)
+' "$drafts/.stage-live" "$bin" "$day" &&
+    [ ! -e "$drafts/.stage-stale" ] && [ -d "$drafts/.stage-live" ] &&
+    [ -z "$(find "$drafts" -name '.published-*' -o -name '.dropped-*')" ] || return 1
+  run && [ ! -e "$drafts/.stage-live" ]
 }
 
 test_stage_cleanup_continues_after_delete_failure() {
@@ -427,14 +572,13 @@ test_stage_cleanup_continues_after_delete_failure() {
 import pathlib, runpy, sys
 from unittest.mock import patch
 
-clean_stages = runpy.run_path(sys.argv[1])["clean_stages"]
+clean_leftovers = runpy.run_path(sys.argv[1])["clean_leftovers"]
 root = pathlib.Path(sys.argv[2])
-stages = [root / ".stage-2147483647-1-first", root / ".stage-2147483647-1-next"]
-for stage in stages:
-    stage.mkdir()
-with patch.object(pathlib.Path, "glob", return_value=stages), patch("shutil.rmtree", side_effect=[PermissionError("fixture denied"), None]) as remove:
-    clean_stages(root)
-assert [call.args[0] for call in remove.call_args_list] == stages
+for name in ("first", "next"):
+    (root / f".stage-{name}").mkdir()
+with patch("shutil.rmtree", side_effect=[PermissionError("fixture denied"), None]) as remove:
+    clean_leftovers(root)
+assert {call.args[0].name for call in remove.call_args_list} == {".stage-first", ".stage-next"}
 ' "$REPO/bin/skill-drafts.py" "$drafts" 2> "$out.err" &&
     grep -Eq '^WARNING:.*could not remove stage:.*fixture denied' "$out.err"
 }
@@ -571,7 +715,14 @@ test_bounds_and_order() {
 run_case test_malformed_line
 run_case test_unconfined
 run_case test_unconfined_reports_once
-run_case test_changed_candidate_redrafts
+run_case test_reworded_candidate_keeps_its_draft
+run_case test_longest_valid_candidate_keeps_a_readable_manifest
+run_case test_frontmatter_names_the_skill
+run_case test_repository_skill_counts_as_installed
+run_case test_worklist_hash_matches_session_hash
+run_case test_window_off_keeps_the_whole_transcript
+run_case test_decline_or_drop_while_a_draft_is_building
+run_case test_expired_decline_does_not_block
 run_case test_partial_confinement_counts
 run_case test_retains_command_after_long_metadata
 run_case test_dense_transcript_keeps_both_ends
@@ -601,7 +752,7 @@ run_case test_decline_is_scoped
 run_case test_transcript_that_fits_is_whole
 run_case test_declined_or_installed
 run_case test_unknown_exclusions_suppress_drafts
-run_case test_stage_cleanup_reclaims_reused_pid
+run_case test_cleanup_spares_only_locked_stages
 run_case test_stage_cleanup_continues_after_delete_failure
 run_case test_interrupted_stage
 run_case test_drop_refusals
