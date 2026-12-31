@@ -286,7 +286,7 @@ detect_query_id() {
     else fail "could not load x.com/i/bookmarks (the download did not finish)"; fi
     return 1
   fi
-  if ! left_ms=$(budget_left_positive "$start_ms"); then fail "$budget_msg"; return 1; fi
+  if ! budget_left_positive "$start_ms" >/dev/null; then fail "$budget_msg"; return 1; fi
   code=${w%% *}
   case "$w" in *" "*) location=${w#* } ;; *) location="" ;; esac
   if login_redirect "$location"; then
@@ -301,11 +301,11 @@ detect_query_id() {
 
   local PAGE_URL_CAP=8
   local cands="$TMP/cands"; : > "$cands"
-  if ! left_ms=$(budget_left_positive "$start_ms"); then fail "$budget_msg"; return 1; fi
+  if ! budget_left_positive "$start_ms" >/dev/null; then fail "$budget_msg"; return 1; fi
   grep -oE 'https://abs\.twimg\.com/responsive-web/client-web/[A-Za-z0-9._~-]+\.js' "$html" 2>/dev/null \
     | grep -E 'main\.|bundle\.Bookmarks' | awk '!seen[$0]++' | head -n "$PAGE_URL_CAP" >> "$cands"
   if ! bookmarks_chunk_urls "$html" "$start_ms" >> "$cands"; then fail "$budget_msg"; return 1; fi
-  if ! left_ms=$(budget_left_positive "$start_ms"); then fail "$budget_msg"; return 1; fi
+  if ! budget_left_positive "$start_ms" >/dev/null; then fail "$budget_msg"; return 1; fi
 
   local url qid status tried=0 unanswered=0
   while IFS= read -r url; do
