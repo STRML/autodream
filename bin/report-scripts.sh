@@ -185,11 +185,13 @@ os._exit(128 + os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS
 '
 
 can_supervise() {
-  local work="$1"
+  local work="$1" rc
   SUPERVISOR=(python3 -I -S -c "$SUPERVISE_PY")
   [ "$(uname -s)" != Darwin ] || SUPERVISOR=(python3 -I -S -c "$DISCLAIM_PY" "${SUPERVISOR[@]}")
   run_bounded "$PROBE_TIMEOUT_S" "$work/probe.timeout" "$work/probe.left" "$$.probe.$RANDOM" "${SUPERVISOR[@]}" >/dev/null 2>&1 </dev/null
-  case $? in
+  rc=$?
+  [ ! -s "$work/probe.timeout" ] || return 1
+  case "$rc" in
     0) return 0 ;;
     3) echo "report-scripts: python3 is Apple's own build, so a leftover child that clears its environment and is not an Apple binary can go unseen" >&2 ;;
     *) return 1 ;;

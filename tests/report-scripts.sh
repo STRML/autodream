@@ -498,6 +498,10 @@ PATH="$C/hung:$PATH" KG=1 collect
 assert_dead "$C/hung.pid" "the hung python3 was stopped"
 assert_grep "$F/report-x.md" '^hi$' "the command still ran"
 assert_grep "$C/collect.err" 'no kernel process tracking' "and the collector says the tracker is off"
+printf '#!/bin/bash\ntrap "exit 0" TERM\nwhile :; do /bin/sleep 0.2; done\n' > "$C/hung/python3"
+PATH="$C/hung:$PATH" TMO=2 KG=1 collect
+assert_grep "$F/report-x.md" '^hi$' "a hung python3 that exits 0 on TERM: the command still ran"
+assert_grep "$C/collect.err" 'no kernel process tracking' "and that python3 is not taken for a working one"
 
 echo "# a relative TMPDIR works although commands run from HOME"
 new_case reltmp
