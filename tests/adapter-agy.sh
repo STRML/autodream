@@ -233,7 +233,6 @@ assert_eq "$(printf '%s\n' "$L2M" | tr '\n' ' ')" "$RP /opt/test/agy --model gem
 L2N=$(AGY_BIN=/opt/test/agy "$A" l2-argv | tr '\0' '\n')
 assert_eq "$(printf '%s\n' "$L2N" | tr '\n' ' ')" "$RP /opt/test/agy --dangerously-skip-permissions --disable-slash-commands --output-format text " "l2-argv without model"
 
-# Verify run-print.sh bridges stdin into --print=<prompt>
 echo "hello from stdin" | "$RP" /bin/echo --model m1 > "$tmp/rp.out"
 assert_eq "$(cat "$tmp/rp.out")" "--model m1 --print=hello from stdin" "run-print.sh bridges stdin to --print="
 

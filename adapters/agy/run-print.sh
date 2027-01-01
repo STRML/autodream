@@ -1,8 +1,4 @@
 #!/bin/bash
-# Bridge stdin prompts into `agy --print=<prompt>` for cc-autodream.
-# agy 1.6+ requires --print to receive the prompt as its flag value rather than
-# reading stdin; oversized prompts (>120 KB) spill to a temp file to stay safely
-# under ARG_MAX.
 set -euo pipefail
 
 agy_bin="${1:?run-print.sh: missing agy binary}"
